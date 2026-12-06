@@ -8,8 +8,8 @@ Este programa é um software livre: você pode redistribuí-lo e/ou modificá-lo
 sob os termos da Licença Pública Geral GNU (GPLv3) conforme publicada pela
 Free Software Foundation.
 """
-import ctypes
-from ctypes import wintypes
+import base64
+import ipaddress
 import json
 import math
 import os
@@ -50,12 +50,19 @@ ctk.set_appearance_mode("Dark")
 ctk.set_default_color_theme("blue")
 
 C_MMS_EXE_NAME = "iec61850_mms_server.exe"
-C_MMS_EXE_DEFAULT = os.path.join(r"C:\SCADA_230kV", C_MMS_EXE_NAME)
+C_MMS_EXE_DEFAULT = C_MMS_EXE_NAME
 UDP_BRIDGE_HOST = "127.0.0.1"
 UDP_C_SERVER_PORT = 50102
 UDP_PY_CMD_PORT = 50103
+ANSI25_MAX_DELTA_V_PCT = 10.0
+ANSI25_MAX_DELTA_F_HZ = 0.10
+ANSI25_MAX_DELTA_ANGLE_DEG = 10.0
 GOOSE_MULTICAST_MAC = "01:0c:cd:01:00:00"
 SV_MULTICAST_MAC = "01:0c:cd:04:00:01"
+
+
+def _clean_text(val) -> str:
+    return str(val or "").replace("\ufffd", "").strip()
 
 
 def _iter_scapy_ifaces():
@@ -67,18 +74,18 @@ def _iter_scapy_ifaces():
         if conf is not None and getattr(conf, "ifaces", None):
             for key, iface_obj in conf.ifaces.items():
                 dev = getattr(iface_obj, "network_name", None) or getattr(iface_obj, "npf_name", None) or str(key)
-                desc = getattr(iface_obj, "description", None) or getattr(iface_obj, "name", None) or str(key)
+                desc = _clean_text(getattr(iface_obj, "description", None) or getattr(iface_obj, "name", None) or str(key))
                 ip = getattr(iface_obj, "ip", None) or ""
                 if dev and dev not in seen:
                     seen.add(dev)
-                    entries.append((dev, str(desc), str(ip)))
+                    entries.append((dev, desc, str(ip)))
     except Exception:
         pass
     try:
         for dev in (get_if_list() or []):
             if dev and dev not in seen:
                 seen.add(dev)
-                entries.append((dev, str(dev), ""))
+                entries.append((dev, _clean_text(dev), ""))
     except Exception:
         pass
     return entries
@@ -87,7 +94,7 @@ def _iter_scapy_ifaces():
 def _resolve_scapy_iface(iface_name):
     if not SCAPY_AVAILABLE:
         return iface_name
-    nome = str(iface_name or "").strip()
+    nome = _clean_text(iface_name)
     if not nome:
         return nome
     entries = _iter_scapy_ifaces()
@@ -109,31 +116,38 @@ def _resolve_scapy_iface(iface_name):
 
 
 def resolve_c_mms_exe_path() -> str:
+    """Localiza o servidor C tanto no pacote PyInstaller quanto no projeto-fonte."""
     candidates = []
+
     if getattr(sys, "frozen", False):
         meipass = getattr(sys, "_MEIPASS", "")
         if meipass:
             if hasattr(os, "add_dll_directory"):
                 try:
                     os.add_dll_directory(meipass)
-                except Exception:
+                except (OSError, AttributeError):
                     pass
             candidates.append(os.path.join(meipass, C_MMS_EXE_NAME))
+
         exe_dir = os.path.dirname(os.path.abspath(sys.executable))
-        if exe_dir and hasattr(os, "add_dll_directory"):
-            try:
-                os.add_dll_directory(exe_dir)
-            except Exception:
-                pass
-        candidates.append(os.path.join(exe_dir, C_MMS_EXE_NAME))
-    candidates.append(C_MMS_EXE_DEFAULT)
-    script_dir = os.path.dirname(os.path.abspath(__file__)) if "__file__" in globals() else os.getcwd()
-    candidates.append(os.path.join(script_dir, C_MMS_EXE_NAME))
+        if exe_dir:
+            if hasattr(os, "add_dll_directory"):
+                try:
+                    os.add_dll_directory(exe_dir)
+                except (OSError, AttributeError):
+                    pass
+            candidates.append(os.path.join(exe_dir, C_MMS_EXE_NAME))
+    else:
+        script_dir = os.path.dirname(os.path.abspath(__file__))
+        candidates.extend((
+            os.path.join(script_dir, C_MMS_EXE_NAME),
+            os.path.join(script_dir, "build_mms", C_MMS_EXE_NAME),
+        ))
 
     for path in candidates:
         if path and os.path.isfile(path):
-            return path
-    return C_MMS_EXE_DEFAULT
+            return os.path.abspath(path)
+    return ""
 
 
 class SubstationSCADAApp(ctk.CTk):
@@ -167,13 +181,25 @@ class SubstationSCADAApp(ctk.CTk):
             "current": 180.0,
             "voltage": 230.0,
             "latency": 3.0,
-            "tap": 6
+            "tap": 6,
+            "rated_mva": 150.0,
+            "secondary_kv": 13.8,
         }
 
         self.freq_hz = 60.0
         self.freq_override_active = False
         self.freq_target_hz = 60.0
         self.phase_angle = 0.0
+
+        # Grandezas independentes para a simulação da função ANSI 25.
+        # Os valores nominais representam duas fontes sincronizadas.
+        self.sync_check = {
+            "line_voltage_kv": 230.0,
+            "transfer_voltage_kv": 230.0,
+            "transfer_frequency_hz": 60.0,
+            "line_phase_deg": 0.0,
+            "transfer_phase_deg": 0.0,
+        }
 
         self.prot_81 = {
             "81U_enabled": True,
@@ -230,22 +256,18 @@ class SubstationSCADAApp(ctk.CTk):
         self.cursor_x1 = self.buffer_size - 20
         self.cursor_x2 = self.buffer_size - 10
 
-        interfaces_padrao = ["Wi-Fi", "VMnet8", "VMnet1", "Ethernet", "Ethernet 0"]
-        if SCAPY_AVAILABLE:
-            try:
-                scapy_labels = []
-                for _dev, desc, _ip in _iter_scapy_ifaces():
-                    if desc and desc not in scapy_labels:
-                        scapy_labels.append(desc)
-                self.lista_interfaces = list(dict.fromkeys(interfaces_padrao + scapy_labels))
-            except Exception:
-                self.lista_interfaces = interfaces_padrao
-        else:
-            self.lista_interfaces = interfaces_padrao
+        self.network_adapters = self.discover_network_adapters()
+        self.lista_interfaces = [item["name"] for item in self.network_adapters]
+        if not self.lista_interfaces and SCAPY_AVAILABLE:
+            self.lista_interfaces = list(dict.fromkeys(desc for _dev, desc, _ip in _iter_scapy_ifaces() if desc))
+        if not self.lista_interfaces:
+            self.lista_interfaces = ["Nenhuma interface encontrada"]
 
-        default_iface = "Wi-Fi" if "Wi-Fi" in self.lista_interfaces else self.lista_interfaces[0]
+        default_iface = next((item["name"] for item in self.network_adapters if item.get("ipv4")), self.lista_interfaces[0])
         self.interface_selecionada = ctk.StringVar(value=default_iface)
         self._selected_iface_name = default_iface
+        default_ip = self.resolve_interface_ipv4(default_iface)
+        self.mms_ip_entry_value = ctk.StringVar(value=default_ip if default_ip else "")
 
         self.grid_rowconfigure(1, weight=1)
         self.grid_columnconfigure(0, weight=1)
@@ -322,9 +344,9 @@ class SubstationSCADAApp(ctk.CTk):
                 pass
             self._udp_rx_sock = None
 
-    def send_udp_state_to_c(self):
+    def _udp_state_snapshot(self):
         with self.state_lock:
-            payload = {
+            return {
                 "52L1": 2 if self.bay_status["52L1"]["closed"] else 1,
                 "89BP": 1 if self.bay_status["89BP"]["closed"] else 0,
                 "89T1": 1 if self.bay_status["89T1"]["closed"] else 0,
@@ -334,31 +356,42 @@ class SubstationSCADAApp(ctk.CTk):
                 "kv": round(float(self.transf_status["voltage"]), 3),
                 "amp": round(float(self.transf_status["current"]), 3),
             }
+
+    def send_udp_state_to_c(self):
         try:
-            raw = (json.dumps(payload) + "\n").encode("utf-8")
+            raw = (json.dumps(self._udp_state_snapshot(), separators=(",", ":")) + "\n").encode("utf-8")
             self._udp_tx_sock.sendto(raw, (UDP_BRIDGE_HOST, UDP_C_SERVER_PORT))
         except OSError:
             pass
 
-    def _apply_remote_operate_52l1(self, close_target: bool):
-        if not self.running:
-            return
-        with self.state_lock:
-            allowed, reason = self._check_cilo_interlock("52L1", close_target)
-            if not allowed:
-                ts = datetime.now().strftime("%H:%M:%S.%f")[:-3]
-                msg = f"[{ts}] [MMS/UDP] COMANDO 52L1 REJEITADO PELO CILO: {reason}\n"
-                self.log_alarm(msg)
-                self.log_soe(msg)
-                self.send_udp_state_to_c()
-                return
+    def _send_udp_operate_ack(self, seq: int, accepted: bool, reason: str = ""):
+        payload = self._udp_state_snapshot()
+        payload.update({
+            "ack": bool(accepted),
+            "ok": bool(accepted),
+            "status": "accepted" if accepted else "rejected",
+            "seq": int(seq),
+        })
+        if reason:
+            payload["reason"] = str(reason)
+        try:
+            # JSON compacto: o parser C reconhece explicitamente "ack":false.
+            raw = (json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+            self._udp_tx_sock.sendto(raw, (UDP_BRIDGE_HOST, UDP_C_SERVER_PORT))
+            return True
+        except OSError as exc:
+            self._report_protocol_error("UDP-ACK", exc)
+            return False
 
-            self.bay_status["52L1"]["closed"] = close_target
-            for p in self.bay_status["52L1"]["poles"]:
-                self.bay_status["52L1"]["poles"][p] = close_target
-            self.bay_status["52L1"]["discrepancy"] = False
-            self._recalc_electrical_state()
+    def _log_remote_operate_rejected(self, reason: str):
+        ts = datetime.now().strftime("%H:%M:%S.%f")[:-3]
+        msg = f"[{ts}] [MMS/UDP] COMANDO 52L1 REJEITADO PELO CILO: {reason}\n"
+        self.log_alarm(msg)
+        self.log_soe(msg)
+        if hasattr(self, "lbl_cilo_feedback"):
+            self.lbl_cilo_feedback.configure(text=f"BLOQUEIO CILO (52L1): {reason}", text_color="#ff5252")
 
+    def _finish_remote_operate_52l1_ui(self, close_target: bool):
         status_str = "FECHADO" if close_target else "ABERTO"
         self.draw_mimic_diagram()
         self.update_control_buttons_visual()
@@ -368,7 +401,28 @@ class SubstationSCADAApp(ctk.CTk):
         msg = f"[{ts}] [MMS/UDP] Comando remoto XCBR1.Pos -> 52L1 {status_str}.\n"
         self.log_alarm(msg)
         self.log_soe(msg)
-        self.send_udp_state_to_c()
+
+    def _apply_remote_operate_52l1(self, close_target: bool, seq: int):
+        if not self.running:
+            return
+
+        # A decisão e a mudança de estado são atômicas; o ACK é enviado antes
+        # de qualquer atualização visual para respeitar o timeout do servidor C.
+        with self.state_lock:
+            allowed, reason = self._check_cilo_interlock("52L1", close_target)
+            if allowed:
+                self.bay_status["52L1"]["closed"] = close_target
+                for pole in self.bay_status["52L1"]["poles"]:
+                    self.bay_status["52L1"]["poles"][pole] = close_target
+                self.bay_status["52L1"]["discrepancy"] = False
+                self._recalc_electrical_state()
+
+        self._send_udp_operate_ack(seq, allowed, reason if not allowed else "")
+        if not allowed:
+            self._ui_call(self._log_remote_operate_rejected, reason)
+            return
+
+        self._ui_call(self._finish_remote_operate_52l1_ui, close_target)
 
     def _loop_udp_commands(self):
         while self.running:
@@ -395,7 +449,10 @@ class SubstationSCADAApp(ctk.CTk):
                             close_target = raw_close.strip().lower() in ("true", "1", "2", "close", "closed", "fechado")
                         else:
                             raise ValueError(f"Valor de comando OPERATE inválido: {raw_close!r}")
-                        self._ui_call(self._apply_remote_operate_52l1, close_target)
+                        seq = int(msg.get("seq", 0))
+                        if seq <= 0 or seq > 0xFFFFFFFF:
+                            raise ValueError(f"Sequência OPERATE inválida: {seq}")
+                        self._apply_remote_operate_52l1(close_target, seq)
             except socket.timeout:
                 continue
             except Exception as exc:
@@ -418,105 +475,175 @@ class SubstationSCADAApp(ctk.CTk):
         self.stop_mms_server()
         self.destroy()
 
-    def _get_windows_ipv4_map(self):
-        ips = []
+    def discover_network_adapters(self):
+        """Consulta interfaces e IPv4 via Base64 UTF-8 sem alterar a configuração do Windows."""
+        adapters = []
         if os.name == "nt":
+            ps_script = r"""
+$ErrorActionPreference = 'Stop'
+$result = @(
+    Get-NetAdapter -IncludeHidden | ForEach-Object {
+        $adapter = $_
+        $addresses = @(
+            Get-NetIPAddress -InterfaceIndex $adapter.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+            Where-Object {
+                $_.IPAddress -ne '0.0.0.0' -and
+                $_.IPAddress -notlike '127.*' -and
+                $_.IPAddress -notlike '169.254.*'
+            } |
+            Select-Object -ExpandProperty IPAddress
+        )
+        [pscustomobject]@{
+            Name = [string]$adapter.Name
+            Description = [string]$adapter.InterfaceDescription
+            Status = [string]$adapter.Status
+            MacAddress = [string]$adapter.MacAddress
+            IPv4 = @($addresses)
+        }
+    }
+)
+$jsonText = ConvertTo-Json -InputObject $result -Depth 4 -Compress
+[Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($jsonText))
+"""
             try:
-                ws_inet = socket.AF_INET
-                sio_get_interface_list = 0x4004747F
+                result = subprocess.run(
+                    ["powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", ps_script],
+                    capture_output=True,
+                    text=True,
+                    encoding="ascii",
+                    errors="ignore",
+                    timeout=12,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                    check=False,
+                )
+                b64_out = "".join((result.stdout or "").split())
+                if result.returncode == 0 and b64_out:
+                    decoded_json = base64.b64decode(b64_out).decode("utf-8", errors="replace")
+                    data = json.loads(decoded_json)
+                    if isinstance(data, dict):
+                        data = [data]
+                    for item in data or []:
+                        ips = item.get("IPv4") or []
+                        if isinstance(ips, str):
+                            ips = [ips]
+                        clean_ips = []
+                        for value in ips:
+                            try:
+                                parsed = ipaddress.IPv4Address(str(value).strip())
+                                if parsed.is_global or (not parsed.is_loopback and not parsed.is_link_local and not parsed.is_unspecified and not parsed.is_multicast):
+                                    clean_ips.append(str(parsed))
+                            except ipaddress.AddressValueError:
+                                continue
+                        name = _clean_text(item.get("Name"))
+                        if name:
+                            adapters.append({
+                                "name": name,
+                                "description": _clean_text(item.get("Description")),
+                                "status": _clean_text(item.get("Status")),
+                                "mac": _clean_text(item.get("MacAddress")),
+                                "ipv4": list(dict.fromkeys(clean_ips)),
+                            })
+            except (OSError, subprocess.SubprocessError, json.JSONDecodeError, ValueError):
+                adapters = []
 
-                class SOCKADDR_IN(ctypes.Structure):
-                    _fields_ = [
-                        ("sin_family", wintypes.USHORT),
-                        ("sin_port", wintypes.USHORT),
-                        ("sin_addr", wintypes.BYTE * 4),
-                        ("sin_zero", wintypes.BYTE * 8),
-                    ]
-
-                class INTERFACE_INFO(ctypes.Structure):
-                    _fields_ = [
-                        ("iiFlags", wintypes.ULONG),
-                        ("iiAddress", SOCKADDR_IN),
-                        ("iiBroadcastAddress", SOCKADDR_IN),
-                        ("iiNetmask", SOCKADDR_IN),
-                    ]
-
-                s = socket.socket(ws_inet, socket.SOCK_DGRAM)
+        if not adapters and SCAPY_AVAILABLE:
+            for dev, desc, ip in _iter_scapy_ifaces():
+                clean_ip = []
                 try:
-                    in_buf = ctypes.c_ulong(0)
-                    out_buf = (INTERFACE_INFO * 32)()
-                    bytes_returned = ctypes.c_ulong(0)
-                    rc = ctypes.windll.ws2_32.WSAIoctl(
-                        s.fileno(),
-                        sio_get_interface_list,
-                        ctypes.byref(in_buf),
-                        ctypes.sizeof(in_buf),
-                        ctypes.byref(out_buf),
-                        ctypes.sizeof(out_buf),
-                        ctypes.byref(bytes_returned),
-                        None,
-                        None,
-                    )
-                    if rc == 0:
-                        count = bytes_returned.value // ctypes.sizeof(INTERFACE_INFO)
-                        for idx in range(min(count, 32)):
-                            addr_bytes = bytes(out_buf[idx].iiAddress.sin_addr)
-                            ip_str = socket.inet_ntoa(addr_bytes)
-                            if ip_str and not ip_str.startswith("127.") and ip_str not in ips:
-                                ips.append(ip_str)
-                finally:
-                    s.close()
-            except Exception:
-                pass
+                    parsed = ipaddress.IPv4Address(str(ip).strip())
+                    if not parsed.is_loopback and not parsed.is_link_local and not parsed.is_unspecified and not parsed.is_multicast:
+                        clean_ip = [str(parsed)]
+                except ipaddress.AddressValueError:
+                    pass
+                nome_limpo = _clean_text(desc or dev)
+                adapters.append({
+                    "name": nome_limpo,
+                    "description": nome_limpo,
+                    "status": "Detectada",
+                    "mac": "",
+                    "ipv4": clean_ip,
+                    "scapy_dev": dev,
+                })
 
-        try:
-            for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
-                ip_str = info[4][0]
-                if ip_str and not ip_str.startswith("127.") and ip_str not in ips:
-                    ips.append(ip_str)
-        except Exception:
-            pass
+        consolidated = {}
+        for item in adapters:
+            key = item["name"].casefold()
+            if not key:
+                continue
+            if key not in consolidated:
+                consolidated[key] = item
+            else:
+                existing = consolidated[key]
+                existing["ipv4"] = list(dict.fromkeys(existing.get("ipv4", []) + item.get("ipv4", [])))
+        return list(consolidated.values())
 
-        return ips
+    def _adapter_for_name(self, iface_name):
+        name = _clean_text(iface_name).lower()
+        return next((item for item in self.network_adapters if item.get("name", "").lower() == name), None)
+
+    def _get_windows_ipv4_map(self):
+        return [ip for item in self.network_adapters for ip in item.get("ipv4", [])]
 
     def resolve_interface_ipv4(self, iface_name):
-        nome = (iface_name or "").strip()
-        nome_low = nome.lower()
-
-        if SCAPY_AVAILABLE and nome:
+        adapter = self._adapter_for_name(iface_name)
+        if adapter and adapter.get("ipv4"):
+            return adapter["ipv4"][0]
+        if SCAPY_AVAILABLE and iface_name:
             try:
-                iface_real = _resolve_scapy_iface(nome)
-                if conf is not None and getattr(conf, "ifaces", None):
-                    iface_obj = conf.ifaces.get(iface_real) or conf.ifaces.get(nome)
-                    if iface_obj is not None:
-                        ip_obj = getattr(iface_obj, "ip", None)
-                        if ip_obj and ip_obj != "0.0.0.0" and not str(ip_obj).startswith("127."):
-                            return str(ip_obj)
+                iface_real = _resolve_scapy_iface(iface_name)
                 if callable(get_if_addr):
                     ip_iface = get_if_addr(iface_real)
                     if ip_iface and ip_iface != "0.0.0.0" and not str(ip_iface).startswith("127."):
                         return str(ip_iface)
             except Exception:
                 pass
+        return ""
 
-        ips_locais = self._get_windows_ipv4_map()
-        if "vmnet8" in nome_low:
-            return next((ip for ip in ips_locais if ip.startswith("192.168.199.")), "192.168.199.1")
-        if "vmnet1" in nome_low:
-            return next((ip for ip in ips_locais if ip.startswith("192.168.188.")), "192.168.188.1")
-        if nome_low in ("wi-fi", "wifi") or "wi-fi" in nome_low:
-            return next((ip for ip in ips_locais if ip.startswith("10.0.0.")), "10.0.0.85")
+    def _validate_mms_bind_ip(self, iface_name, ip_text):
+        try:
+            ip = str(ipaddress.IPv4Address((ip_text or "").strip()))
+        except ipaddress.AddressValueError:
+            raise ValueError("Informe um endereço IPv4 válido.")
+        ip_obj = ipaddress.IPv4Address(ip)
+        if ip_obj.is_unspecified or ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_multicast or ip_obj.is_reserved:
+            raise ValueError("Use um endereço IPv4 unicast válido atribuído à interface selecionada.")
+        adapter = self._adapter_for_name(iface_name)
+        if not adapter:
+            self.network_adapters = self.discover_network_adapters()
+            adapter = self._adapter_for_name(iface_name)
+        if not adapter:
+            raise ValueError("A interface selecionada não foi encontrada. Atualize a lista de placas.")
+        assigned = adapter.get("ipv4", [])
+        if ip not in assigned:
+            self.network_adapters = self.discover_network_adapters()
+            adapter = self._adapter_for_name(iface_name)
+            assigned = adapter.get("ipv4", []) if adapter else []
+        if ip not in assigned:
+            raise ValueError(f"O endereço {ip} não está atribuído à interface '{iface_name}'. IPv4 encontrados: {', '.join(assigned) or 'nenhum'}.")
+        return ip
 
-        if ips_locais:
-            return ips_locais[0]
-        return "127.0.0.1"
+    def refresh_network_adapters(self):
+        current = _clean_text(self.interface_selecionada.get())
+        self.network_adapters = self.discover_network_adapters()
+        names = [item["name"] for item in self.network_adapters] or ["Nenhuma interface encontrada"]
+        self.lista_interfaces = names
+        self.menu_iface.configure(values=names)
+        if current not in names:
+            current = next((item["name"] for item in self.network_adapters if item.get("ipv4")), names[0])
+            self.interface_selecionada.set(current)
+        self._selected_iface_name = current
+        current_ip = self.mms_ip_entry_value.get().strip()
+        adapter = self._adapter_for_name(current)
+        if not adapter or current_ip not in adapter.get("ipv4", []):
+            self.mms_ip_entry_value.set(self.resolve_interface_ipv4(current))
+        self.update_mms_badge()
 
     def update_mms_badge(self):
         if not hasattr(self, "lbl_mms_status"):
             return
 
-        iface = self.interface_selecionada.get().strip() or "N/A"
-        ip_alvo = self.resolve_interface_ipv4(iface)
+        iface = _clean_text(self.interface_selecionada.get()) or "N/A"
+        ip_alvo = self.mms_ip_entry_value.get().strip() if hasattr(self, "mms_ip_entry_value") else self.resolve_interface_ipv4(iface)
 
         with self.mms_lock:
             mms_on = self.mms_running
@@ -532,7 +659,7 @@ class SubstationSCADAApp(ctk.CTk):
                 fg_color="#2b2612"
             )
         elif mms_on and porta and bind_ip:
-            modo = "C-LIB" if (self._c_mms_proc is not None and self._c_mms_proc.poll() is None) else "PY"
+            modo = "C-LIB" if (self._c_mms_proc is not None and self._c_mms_proc.poll() is None) else "ERRO"
             self.lbl_mms_status.configure(
                 text=f"MMS ({modo}): ATIVO | {iface} ({bind_ip}:{porta})",
                 text_color="#00e676",
@@ -552,10 +679,11 @@ class SubstationSCADAApp(ctk.CTk):
             )
 
     def on_interface_changed(self, nova_placa):
-        placa_limpa = (nova_placa or "").strip()
+        placa_limpa = _clean_text(nova_placa)
         self.interface_selecionada.set(placa_limpa)
         self._selected_iface_name = placa_limpa
         ip_novo = self.resolve_interface_ipv4(placa_limpa)
+        self.mms_ip_entry_value.set(ip_novo)
 
         with self.mms_lock:
             was_mms_on = self.mms_running
@@ -574,6 +702,26 @@ class SubstationSCADAApp(ctk.CTk):
             self.refresh_nodes_tree()
             ts = datetime.now().strftime("%H:%M:%S.%f")[:-3]
             self.log_soe(f"[{ts}] [REDE] Placa alterada para '{placa_limpa}' (IPv4: {ip_novo}) | MMS: PARADO.\n")
+
+    def apply_mms_network_settings(self):
+        iface = _clean_text(self.interface_selecionada.get())
+        try:
+            bind_ip = self._validate_mms_bind_ip(iface, self.mms_ip_entry_value.get())
+        except ValueError as exc:
+            self.mms_last_error = str(exc)
+            self.update_mms_badge()
+            self.log_alarm(f"[REDE] Configuração MMS recusada: {exc}\n")
+            return
+        self._selected_iface_name = iface
+        with self.mms_lock:
+            was_on = self.mms_running
+            if was_on:
+                self._restarting_mms = True
+        if was_on:
+            self.update_mms_badge()
+            threading.Thread(target=self._restart_mms_worker, args=(iface, bind_ip), daemon=True).start()
+        else:
+            threading.Thread(target=self.start_mms_server, kwargs={"preferred_ip": bind_ip}, daemon=True).start()
 
     def _restart_mms_worker(self, placa_limpa, ip_novo):
         try:
@@ -621,6 +769,14 @@ class SubstationSCADAApp(ctk.CTk):
             command=self.on_interface_changed
         )
         self.menu_iface.pack(side="left", padx=2)
+
+        ctk.CTkLabel(iface_frame, text="IP MMS:", font=ctk.CTkFont(size=11, weight="bold")).pack(side="left", padx=(8, 2))
+        self.entry_mms_ip = ctk.CTkEntry(iface_frame, textvariable=self.mms_ip_entry_value, width=112, height=28, font=ctk.CTkFont(size=11))
+        self.entry_mms_ip.pack(side="left", padx=2)
+        self.btn_apply_network = ctk.CTkButton(iface_frame, text="Aplicar", width=62, height=28, font=ctk.CTkFont(size=11), command=self.apply_mms_network_settings)
+        self.btn_apply_network.pack(side="left", padx=2)
+        self.btn_refresh_network = ctk.CTkButton(iface_frame, text="↻", width=30, height=28, font=ctk.CTkFont(size=13), command=self.refresh_network_adapters)
+        self.btn_refresh_network.pack(side="left", padx=2)
 
         self.lbl_mms_status = ctk.CTkLabel(
             header_frame,
@@ -705,48 +861,97 @@ class SubstationSCADAApp(ctk.CTk):
     def has_any_voltage_reference(self):
         return bool(self.is_bay_energized() or self.is_transfer_bus_energized())
 
+    def _check_ansi25_sync(self):
+        """Avalia o permissivo ANSI 25 antes de colocar 52L1 e 52L2 em paralelo."""
+        line_v = float(self.sync_check["line_voltage_kv"])
+        transfer_v = float(self.sync_check["transfer_voltage_kv"])
+        line_f = float(self.freq_hz)
+        transfer_f = float(self.sync_check["transfer_frequency_hz"])
+        line_phase = float(self.sync_check["line_phase_deg"])
+        transfer_phase = float(self.sync_check["transfer_phase_deg"])
+
+        if line_v <= 0.0 or transfer_v <= 0.0:
+            return False, "ANSI 25: tensão de uma das fontes ausente."
+        if line_f <= 0.0 or transfer_f <= 0.0:
+            return False, "ANSI 25: frequência de uma das fontes inválida."
+
+        delta_v_pct = abs(line_v - transfer_v) / max(line_v, transfer_v) * 100.0
+        delta_f_hz = abs(line_f - transfer_f)
+        delta_angle = abs((line_phase - transfer_phase + 180.0) % 360.0 - 180.0)
+
+        failures = []
+        if delta_v_pct > ANSI25_MAX_DELTA_V_PCT:
+            failures.append(f"ΔV={delta_v_pct:.1f}% (limite {ANSI25_MAX_DELTA_V_PCT:.1f}%)")
+        if delta_f_hz > ANSI25_MAX_DELTA_F_HZ:
+            failures.append(f"Δf={delta_f_hz:.3f}Hz (limite {ANSI25_MAX_DELTA_F_HZ:.2f}Hz)")
+        if delta_angle > ANSI25_MAX_DELTA_ANGLE_DEG:
+            failures.append(f"Δφ={delta_angle:.1f}° (limite {ANSI25_MAX_DELTA_ANGLE_DEG:.1f}°)")
+
+        if failures:
+            return False, "ANSI 25 sem permissivo: " + "; ".join(failures) + "."
+        return True, ""
+
     def _check_cilo_interlock(self, bay_id, should_close):
         b1 = self.bay_status["52L1"]
         b2 = self.bay_status["52L2"]
         bp = self.bay_status["89BP"]
         t1 = self.bay_status["89T1"]
 
+        if should_close and bay_id in ("52L1", "52L2"):
+            other_breaker = "52L2" if bay_id == "52L1" else "52L1"
+            if self.bay_status[other_breaker]["closed"]:
+                sync_ok, sync_reason = self._check_ansi25_sync()
+                if not sync_ok:
+                    return False, sync_reason
+
         if bay_id == "52L1" and b1["discrepancy"] and should_close:
             return False, "Disjuntor 52L1 em discrepância de polos: abra e inspecione antes de fechar."
 
-        if should_close and bay_id == "89T1":
-            if self.is_bay_energized():
-                return False, "Bay/TR1 energizado (230kV): bloqueio de fechamento da Seccionadora Terra (89T1)."
-            if self.is_transfer_bus_energized() and bp["closed"]:
-                return False, "Barramento de transferência energizado com 89BP fechado: bloqueio em 89T1."
-            if bp["closed"]:
-                return False, "Seccionadora de Bypass (89BP) fechada: bloqueio em 89T1."
-            if b1["closed"] or b2["closed"]:
-                return False, "Disjuntores 52L1/52L2 fechados: abra os disjuntores antes de fechar 89T1."
+        if should_close:
+            if bay_id == "89T1":
+                if b1["closed"] or b2["closed"] or bp["closed"]:
+                    return False, "Chaves/disjuntores do bay fechados (52L1/52L2/89BP): abra antes de fechar a terra 89T1."
+                if self.has_any_voltage_reference():
+                    return False, "Bay ou barramento de transferência energizado: bloqueio de fechamento da Seccionadora Terra (89T1)."
 
-        if should_close and bay_id == "52L2":
-            if t1["closed"]:
-                return False, "Seccionadora Terra (89T1) fechada: bloqueio de fechamento do Disjuntor 52L2."
+            elif bay_id == "52L2":
+                if t1["closed"]:
+                    return False, "Seccionadora Terra (89T1) fechada: bloqueio de fechamento do Disjuntor 52L2."
 
-        if should_close and bay_id == "52L1":
-            if t1["closed"]:
-                return False, "Seccionadora Terra (89T1) fechada: bloqueio de fechamento do Disjuntor 52L1."
-            if bp["closed"] and b2["closed"]:
-                return False, "Transferência via 89BP + 52L2 já ativa: evite fechamento paralelo indevido de 52L1."
+            elif bay_id == "52L1":
+                if t1["closed"]:
+                    return False, "Seccionadora Terra (89T1) fechada: bloqueio de fechamento do Disjuntor 52L1."
 
-        if should_close and bay_id == "89BP":
-            if t1["closed"]:
-                return False, "Seccionadora Terra (89T1) fechada: bloqueio de fechamento do Bypass (89BP)."
-            if not b2["closed"]:
-                return False, "Barramento de transferência desenergizado (52L2 aberto): bloqueio em 89BP."
+            elif bay_id == "89BP":
+                if t1["closed"]:
+                    return False, "Seccionadora Terra (89T1) fechada: bloqueio de fechamento do Bypass (89BP)."
+                if b1["closed"]:
+                    return False, "Disjuntor 52L1 fechado: bloqueio de fechamento da 89BP."
+                if self.is_transfer_bus_energized():
+                    return False, "Barramento de transferência energizado: bloqueio de fechamento da 89BP."
 
-        if not should_close and bay_id == "89BP":
-            if self.is_bay_energized() and not b1["closed"]:
-                return False, "Tentativa de abrir 89BP conduzindo corrente de transferência sem 52L1 fechado."
+        else:
+            # Abertura de disjuntores deve permanecer sempre disponível,
+            # inclusive para atuação de proteção/trip, independentemente da topologia.
+            if bay_id in ("52L1", "52L2"):
+                return True, ""
 
-        if not should_close and bay_id == "52L2":
-            if bp["closed"] and not b1["closed"] and self.is_bay_energized():
-                return False, "Abertura de 52L2 sob carga de transferência sem 52L1 fechado: bloqueio CILO."
+            if bay_id == "89BP":
+                # A corrente da linha não significa corrente pela 89BP quando 52L2 está aberto.
+                if bp["closed"] and b2["closed"] and float(self.transf_status.get("current", 0.0)) > 0.0:
+                    return False, "89BP em condução com 52L2 fechado: bloqueio de abertura sob corrente."
+                if bp["closed"] and b2["closed"] and not b1["closed"]:
+                    return False, "89BP em condução pela transferência sem 52L1 fechado: feche 52L1 ou abra 52L2 antes de abrir 89BP."
+
+            elif bay_id == "52L2":
+                if bp["closed"] and not b1["closed"] and self.is_bay_energized():
+                    return False, "Abertura de 52L2 sob carga de transferência sem 52L1 fechado: bloqueio CILO."
+
+            elif bay_id == "52L1":
+                if b1["closed"] and b2["closed"] and not bp["closed"]:
+                    return False, "Abertura de 52L1 bloqueada: 52L2 fechado, mas o caminho de transferência pela 89BP não está estabelecido."
+                if b1["closed"] and bp["closed"] and not b2["closed"]:
+                    return False, "Abertura de 52L1 com 89BP fechado e 52L2 aberto: feche 52L2 antes de abrir 52L1."
 
         return True, ""
 
@@ -764,56 +969,237 @@ class SubstationSCADAApp(ctk.CTk):
         self.bay_status["52L1"]["current"] = self.transf_status["current"] if self.bay_status["52L1"]["closed"] else 0.0
         self.bay_status["52L2"]["current"] = self.transf_status["current"] if (self.bay_status["52L2"]["closed"] and self.bay_status["89BP"]["closed"]) else 0.0
 
+    def _compute_electrical_measurements(self):
+        with self.state_lock:
+            bus_inf_active = self.is_bay_energized()
+            tr_bar_active = self.is_transfer_bus_energized()
+            tr_voltage = float(self.transf_status["voltage"]) if bus_inf_active else 0.0
+            tr_current = float(self.transf_status["current"]) if bus_inf_active else 0.0
+            tr_tap = int(self.transf_status["tap"])
+            tr_temp = float(self.transf_status["temp"])
+            tr_latency = float(self.transf_status["latency"])
+            rated_mva = float(self.transf_status.get("rated_mva", 150.0))
+            sec_kv = float(self.transf_status.get("secondary_kv", 13.8))
+            freq_val = float(self.freq_hz)
+            b1_closed = bool(self.bay_status["52L1"]["closed"])
+            b1_disc = bool(self.bay_status["52L1"]["discrepancy"])
+            b2_closed = bool(self.bay_status["52L2"]["closed"])
+            bp_closed = bool(self.bay_status["89BP"]["closed"])
+            b3_closed = bool(self.bay_status["89T1"]["closed"])
+            any_81_trip = bool(self.prot_81["81U_tripped"] or self.prot_81["81O_tripped"])
+
+        s_mva = (math.sqrt(3.0) * tr_voltage * tr_current) / 1000.0 if bus_inf_active else 0.0
+        pf = 0.96 if bus_inf_active else 0.0
+        p_mw = s_mva * pf
+        q_mvar = math.sqrt(max(0.0, s_mva ** 2 - p_mw ** 2))
+        sec_current_a = (s_mva * 1000.0) / (math.sqrt(3.0) * sec_kv) if (bus_inf_active and sec_kv > 0) else 0.0
+
+        return {
+            "bus_active": bus_inf_active,
+            "tr_bar_active": tr_bar_active,
+            "voltage_kv": tr_voltage,
+            "current_a": tr_current,
+            "sec_current_a": sec_current_a,
+            "freq_hz": freq_val,
+            "p_mw": p_mw,
+            "q_mvar": q_mvar,
+            "s_mva": s_mva,
+            "rated_mva": rated_mva,
+            "tap": tr_tap,
+            "temp_c": tr_temp,
+            "latency_ms": tr_latency,
+            "b1_closed": b1_closed,
+            "b1_disc": b1_disc,
+            "b2_closed": b2_closed,
+            "bp_closed": bp_closed,
+            "b3_closed": b3_closed,
+            "any_81_trip": any_81_trip,
+        }
+
     def build_mimic_tab(self):
         tab = self.tab_mimic
         tab.grid_rowconfigure(1, weight=1)
         tab.grid_columnconfigure(0, weight=1)
 
-        title = ctk.CTkLabel(tab, text="Mimic Diagram - Pátio 230kV (Simbologia SCADA/SAGE: Disjuntores, Seccionadoras e TR1)", font=ctk.CTkFont(size=14, weight="bold"))
-        title.grid(row=0, column=0, pady=10)
+        title = ctk.CTkLabel(
+            tab,
+            text="Mimic Diagram - Pátio 230kV (Simbologia SCADA: Disjuntores, Seccionadoras, TR1 e Medição)",
+            font=ctk.CTkFont(size=14, weight="bold")
+        )
+        title.grid(row=0, column=0, pady=(8, 4))
 
         self.canvas_mimic = tk.Canvas(tab, bg="#000000", highlightthickness=0)
-        self.canvas_mimic.grid(row=1, column=0, sticky="nsew", padx=10, pady=10)
+        self.canvas_mimic.grid(row=1, column=0, sticky="nsew", padx=10, pady=(4, 6))
         self.canvas_mimic.bind("<Configure>", lambda _e: self.draw_mimic_diagram())
 
+        self._build_measurements_panel(tab)
+
         btn_frame = ctk.CTkFrame(tab, fg_color="transparent")
-        btn_frame.grid(row=2, column=0, pady=10)
+        btn_frame.grid(row=3, column=0, pady=(4, 8))
 
         ctk.CTkButton(btn_frame, text="Atualizar Desenho", fg_color="#2980b9", command=self.draw_mimic_diagram).pack(side="left", padx=5)
         ctk.CTkButton(btn_frame, text="Restabelecer Subestação", fg_color="#16a085", command=self.reset_patio).pack(side="left", padx=5)
         ctk.CTkButton(btn_frame, text="Simular Discrepância de Polos (52L1)", fg_color="#d35400", command=self.trigger_pole_discrepancy).pack(side="left", padx=5)
 
-    def _draw_breaker_52(self, c, cx, cy, size, is_closed, label, energized_green, discrepancy=False):
-        half = size / 2
-        fill_color = "#ff5252" if discrepancy else (energized_green if is_closed else "#c62828")
-        outline_color = "#ffd600" if discrepancy else "#e0e0e0"
-        c.create_rectangle(cx - half, cy - half, cx + half, cy + half, fill=fill_color, outline=outline_color, width=2)
-        c.create_text(cx, cy, text=label, fill="#000000" if (is_closed and not discrepancy) else "white", font=("Consolas", 8, "bold"))
+    def _build_measurements_panel(self, parent):
+        panel = ctk.CTkFrame(parent, fg_color="#0e131a", border_width=1, border_color="#2b3a4a", corner_radius=8)
+        panel.grid(row=2, column=0, sticky="ew", padx=10, pady=(2, 4))
+        for col in range(8):
+            panel.grid_columnconfigure(col, weight=1)
 
-    def _draw_disconnector_89(self, c, x1, y1, x2, y2, is_closed, line_color, motorized=False):
-        c.create_rectangle(x1 - 3, y1 - 3, x1 + 3, y1 + 3, fill="#e53935", outline="#e53935")
-        c.create_rectangle(x2 - 3, y2 - 3, x2 + 3, y2 + 3, fill="#e53935", outline="#e53935")
+        ctk.CTkLabel(
+            panel,
+            text="MEDIÇÃO ELÉTRICA TRIFÁSICA (MMXU1 / 230kV)",
+            font=ctk.CTkFont(family="Consolas", size=11, weight="bold"),
+            text_color="#64b5f6"
+        ).grid(row=0, column=0, columnspan=6, sticky="w", padx=10, pady=(5, 2))
+
+        self.lbl_meas_bar_state = ctk.CTkLabel(
+            panel,
+            text="BAY: ENERGIZADO",
+            font=ctk.CTkFont(family="Consolas", size=11, weight="bold"),
+            text_color="#00ff00"
+        )
+        self.lbl_meas_bar_state.grid(row=0, column=6, columnspan=2, sticky="e", padx=10, pady=(5, 2))
+
+        cards_spec = [
+            ("voltage", "TENSÃO 230kV", "0.00 kV", "#ffb74d"),
+            ("current", "CORRENTE L1", "0.0 A", "#4fc3f7"),
+            ("freq", "FREQUÊNCIA", "60.00 Hz", "#00e5ff"),
+            ("mw", "POT. ATIVA", "0.00 MW", "#81c784"),
+            ("mvar", "POT. REATIVA", "0.00 Mvar", "#ba68c8"),
+            ("mva", "POT. APARENTE", "0.00 MVA", "#ffd54f"),
+            ("sec_i", "SEC. 13.8kV", "0.0 A", "#fff176"),
+            ("tap_temp", "TAP / TEMP", "TAP 6 | 65.5°C", "#a5d6a7"),
+        ]
+
+        self._meas_value_labels = {}
+        for idx, (key, title_txt, init_txt, color_hex) in enumerate(cards_spec):
+            card = ctk.CTkFrame(panel, fg_color="#151c26", corner_radius=6, border_width=1, border_color="#243242")
+            card.grid(row=1, column=idx, sticky="ew", padx=4, pady=(2, 6))
+            ctk.CTkLabel(
+                card,
+                text=title_txt,
+                font=ctk.CTkFont(family="Consolas", size=9, weight="bold"),
+                text_color="#90a4ae"
+            ).pack(pady=(4, 0))
+            val_lbl = ctk.CTkLabel(
+                card,
+                text=init_txt,
+                font=ctk.CTkFont(family="Consolas", size=12, weight="bold"),
+                text_color=color_hex
+            )
+            val_lbl.pack(pady=(1, 5))
+            self._meas_value_labels[key] = val_lbl
+
+    def refresh_measurements_panel(self):
+        if not hasattr(self, "_meas_value_labels"):
+            return
+        m = self._compute_electrical_measurements()
+        active = m["bus_active"]
+
+        if m["b1_disc"]:
+            self.lbl_meas_bar_state.configure(text="ALERTA: DISCREPÂNCIA 52L1", text_color="#ff5252")
+        elif m["any_81_trip"]:
+            self.lbl_meas_bar_state.configure(text="TRIP PROTEÇÃO ANSI 81", text_color="#ff5252")
+        elif active:
+            self.lbl_meas_bar_state.configure(text="BAY TR1: ENERGIZADO", text_color="#00ff00")
+        else:
+            self.lbl_meas_bar_state.configure(text="BAY TR1: DESENERGIZADO", text_color="#e53935")
+
+        self._meas_value_labels["voltage"].configure(
+            text=f"{m['voltage_kv']:.2f} kV",
+            text_color="#ffb74d" if active else "#78909c"
+        )
+        self._meas_value_labels["current"].configure(
+            text=f"{m['current_a']:.1f} A",
+            text_color="#4fc3f7" if active else "#78909c"
+        )
+        hz_color = "#ff5252" if m["any_81_trip"] else ("#00e5ff" if m["freq_hz"] > 0 else "#78909c")
+        self._meas_value_labels["freq"].configure(
+            text=f"{m['freq_hz']:.2f} Hz",
+            text_color=hz_color
+        )
+        self._meas_value_labels["mw"].configure(
+            text=f"{m['p_mw']:.2f} MW",
+            text_color="#81c784" if active else "#78909c"
+        )
+        self._meas_value_labels["mvar"].configure(
+            text=f"{m['q_mvar']:.2f} Mvar",
+            text_color="#ba68c8" if active else "#78909c"
+        )
+        self._meas_value_labels["mva"].configure(
+            text=f"{m['s_mva']:.2f} MVA",
+            text_color="#ffd54f" if active else "#78909c"
+        )
+        self._meas_value_labels["sec_i"].configure(
+            text=f"{m['sec_current_a']:.1f} A",
+            text_color="#fff176" if active else "#78909c"
+        )
+        self._meas_value_labels["tap_temp"].configure(
+            text=f"TAP {m['tap']} | {m['temp_c']:.1f}°C",
+            text_color="#a5d6a7" if active else "#ffb74d"
+        )
+
+    # =========================================================================
+    # SIMBOLOGIA PADRÃO DO UNIFILAR (52L1 / 52L2, 89BP / 89T1 E TR1)
+    # =========================================================================
+    def _draw_breaker_52(self, c, cx, cy, size, is_closed, label, energized_green, discrepancy=False):
+        """Disjuntor quadrado sólido: verde quando fechado/energizado, vermelho quando aberto."""
+        half = size / 2.0
+        if discrepancy:
+            fill_color = "#ff1744" if self.animation_toggle else "#c62828"
+            outline_color = "#ffd600"
+            txt_color = "#ffffff"
+        elif is_closed:
+            fill_color = energized_green
+            outline_color = "#a5d6a7"
+            txt_color = "#000000"
+        else:
+            fill_color = "#d32f2f"
+            outline_color = "#ff8a80"
+            txt_color = "#ffffff"
+
+        c.create_rectangle(cx - half, cy - half, cx + half, cy + half, fill=fill_color, outline=outline_color, width=2)
+        c.create_text(cx, cy, text=label, fill=txt_color, font=("Consolas", 8, "bold"))
+
+    def _draw_disconnector_89(self, c, x1, y1, x2, y2, is_closed, line_color, motorized=False, open_color="#c62828"):
+        """Seccionadora tipo faca com terminais circulares vermelhos e lâmina articulada."""
+        terminal_r = 3.2
+        c.create_oval(x1 - terminal_r, y1 - terminal_r, x1 + terminal_r, y1 + terminal_r, fill="#e53935", outline="#ff8a80", width=1)
+        c.create_oval(x2 - terminal_r, y2 - terminal_r, x2 + terminal_r, y2 + terminal_r, fill="#e53935", outline="#ff8a80", width=1)
+
         if is_closed:
             c.create_line(x1, y1, x2, y2, fill=line_color, width=3)
         else:
             dx = x2 - x1
             dy = y2 - y1
             if abs(dy) >= abs(dx):
-                blade_x = x1 - abs(dy) * 0.45
-                blade_y = y2
+                blade_x = x1 - abs(dy) * 0.48
+                blade_y = y1 + dy * 0.88
             else:
-                blade_x = x2
-                blade_y = y1 - abs(dx) * 0.45
-            c.create_line(x1, y1, blade_x, blade_y, fill=line_color, width=3)
+                blade_x = x1 + dx * 0.88
+                blade_y = y1 - abs(dx) * 0.48
+            c.create_line(x1, y1, blade_x, blade_y, fill=open_color, width=3)
+
         if motorized:
-            mx = (x1 + x2) / 2 - 14
-            my = (y1 + y2) / 2
+            mx = (x1 + x2) / 2.0 - 13.0
+            my = (y1 + y2) / 2.0
             c.create_text(mx, my, text="M", fill="#ffffff", font=("Consolas", 8, "bold"))
 
     def _draw_transformer_tr(self, c, cx, cy_top, cy_bot, r, color_top, color_bot, arrow_color):
-        c.create_oval(cx - r, cy_top - r, cx + r, cy_top + r, outline=color_top, width=2.5)
-        c.create_oval(cx - r, cy_bot - r, cx + r, cy_bot + r, outline=color_bot, width=2.5)
-        c.create_line(cx - r * 1.15, cy_bot + r * 0.75, cx + r * 1.15, cy_top - r * 0.75, fill=arrow_color, width=2, arrow=tk.LAST)
+        """Transformador com dois círculos sobrepostos e seta diagonal."""
+        c.create_oval(cx - r, cy_top - r, cx + r, cy_top + r, outline=color_top, width=2.6)
+        c.create_oval(cx - r, cy_bot - r, cx + r, cy_bot + r, outline=color_bot, width=2.6)
+        c.create_line(
+            cx - r * 1.15,
+            cy_bot + r * 0.72,
+            cx + r * 1.15,
+            cy_top - r * 0.72,
+            fill=arrow_color,
+            width=2.2,
+            arrow=tk.LAST
+        )
 
     def draw_mimic_diagram(self):
         c = self.canvas_mimic
@@ -823,96 +1209,156 @@ class SubstationSCADAApp(ctk.CTk):
         if width < 100:
             width = 900
         if height < 100:
-            height = 500
+            height = 460
 
         self.animation_toggle = not self.animation_toggle
-        with self.state_lock:
-            b1_closed = self.bay_status["52L1"]["closed"]
-            b2_closed = self.bay_status["52L2"]["closed"]
-            bp_closed = self.bay_status["89BP"]["closed"]
-            b3_closed = self.bay_status["89T1"]["closed"]
-            b1_disc = self.bay_status["52L1"]["discrepancy"]
-            transf_bar_active = self.is_transfer_bus_energized()
-            bus_inf_active = self.is_bay_energized()
-            tr_voltage = self.transf_status["voltage"]
-            tr_tap = self.transf_status["tap"]
-            tr_temp = self.transf_status["temp"]
-            tr_latency = self.transf_status["latency"]
-            current_val = self.transf_status["current"] if bus_inf_active else 0.0
-            freq_val = self.freq_hz
-            any_81_trip = bool(self.prot_81["81U_tripped"] or self.prot_81["81O_tripped"])
+        m = self._compute_electrical_measurements()
 
-        energized_green = "#00ff00"
-        mv_color = "#ffff00"
+        b1_closed = m["b1_closed"]
+        b2_closed = m["b2_closed"]
+        bp_closed = m["bp_closed"]
+        b3_closed = m["b3_closed"]
+        b1_disc = m["b1_disc"]
+        transf_bar_active = m["tr_bar_active"]
+        bus_inf_active = m["bus_active"]
+        tr_voltage = m["voltage_kv"]
+        tr_tap = m["tap"]
+        tr_temp = m["temp_c"]
+        tr_latency = m["latency_ms"]
+        current_val = m["current_a"]
+        freq_val = m["freq_hz"]
+        p_mw = m["p_mw"]
+        s_mva = m["s_mva"]
+        rated_mva = m["rated_mva"]
+        any_81_trip = m["any_81_trip"]
+
+        energized_green = "#00e676"
+        mv_color = "#ffd600"
         deenergized_color = "#455a64"
 
         c.create_line(width * 0.10, height * 0.09, width * 0.90, height * 0.09, fill=energized_green, width=5)
-        c.create_text(width * 0.5, height * 0.04, text="BARRAMENTO PRINCIPAL 230kV [ENERGIZADO]", fill=energized_green, font=("Consolas", 10, "bold"))
+        c.create_text(width * 0.50, height * 0.04, text="BARRAMENTO PRINCIPAL 230kV [ENERGIZADO]", fill=energized_green, font=("Consolas", 10, "bold"))
 
         transf_bar_color = energized_green if transf_bar_active else deenergized_color
         transf_bar_text_status = "ENERGIZADO" if transf_bar_active else "DESENERGIZADO"
-        transf_bar_text_color = energized_green if transf_bar_active else "#e53935"
+        transf_bar_text_color = energized_green if transf_bar_active else "#ff5252"
 
-        c.create_line(width * 0.10, height * 0.23, width * 0.90, height * 0.23, fill=transf_bar_color, width=3, dash=(5, 3))
-        c.create_text(width * 0.5, height * 0.18, text=f"BARRAMENTO DE TRANSFERÊNCIA 230kV [{transf_bar_text_status}]", fill=transf_bar_text_color, font=("Consolas", 9, "bold"))
+        c.create_line(width * 0.10, height * 0.21, width * 0.90, height * 0.21, fill=transf_bar_color, width=3, dash=(6, 3))
+        c.create_text(
+            width * 0.50,
+            height * 0.16,
+            text=f"BARRAMENTO DE TRANSFERÊNCIA 230kV [{transf_bar_text_status}]",
+            fill=transf_bar_text_color,
+            font=("Consolas", 9, "bold")
+        )
 
-        b_size = min(width, height) * 0.085
-        b_size = max(36, min(54, b_size))
+        b_size = max(30.0, min(42.0, min(width, height) * 0.078))
+        half_b = b_size / 2.0
+        cy_breakers = height * 0.34
 
-        line1_color = energized_green if b1_closed else deenergized_color
+        line1_color = energized_green if (b1_closed and not b1_disc) else deenergized_color
         line2_color = energized_green if b2_closed else deenergized_color
 
-        c.create_line(width * 0.35, height * 0.09, width * 0.35, height * 0.36 - b_size / 2, fill=energized_green, width=3)
-        c.create_line(width * 0.65, height * 0.23, width * 0.65, height * 0.36 - b_size / 2, fill=line2_color, width=3)
+        c.create_line(width * 0.36, height * 0.09, width * 0.36, cy_breakers - half_b, fill=energized_green, width=3)
+        c.create_line(width * 0.64, height * 0.21, width * 0.64, cy_breakers - half_b, fill=line2_color, width=3)
 
-        self._draw_breaker_52(c, width * 0.35, height * 0.36, b_size, b1_closed, "52L1", energized_green, discrepancy=b1_disc)
-        self._draw_breaker_52(c, width * 0.65, height * 0.36, b_size, b2_closed, "52L2", energized_green, discrepancy=False)
+        self._draw_breaker_52(c, width * 0.36, cy_breakers, b_size, b1_closed, "52L1", energized_green, discrepancy=b1_disc)
+        self._draw_breaker_52(c, width * 0.64, cy_breakers, b_size, b2_closed, "52L2", energized_green, discrepancy=False)
 
+        bp_x = width * 0.22
+        bp_y1 = height * 0.21
+        bp_y2 = cy_breakers
         bp_line_color = energized_green if (bp_closed and transf_bar_active) else deenergized_color
-        c.create_line(width * 0.65, height * 0.23, width * 0.22, height * 0.23, fill=bp_line_color, width=2, dash=(3, 2))
-        self._draw_disconnector_89(c, width * 0.22, height * 0.23, width * 0.22, height * 0.36, bp_closed, bp_line_color, motorized=False)
-        c.create_line(width * 0.22, height * 0.36, width * 0.35 - b_size / 2, height * 0.36, fill=bp_line_color, width=2, dash=(3, 2))
-        c.create_text(width * 0.16, height * 0.30, text=f"89BP ({'FECH.' if bp_closed else 'AB.'})", fill="#ffffff", font=("Consolas", 8, "bold"))
+        c.create_line(width * 0.64, bp_y1, bp_x, bp_y1, fill=bp_line_color, width=2, dash=(4, 2))
+        self._draw_disconnector_89(c, bp_x, bp_y1, bp_x, bp_y2, bp_closed, bp_line_color, motorized=True)
+        c.create_line(bp_x, bp_y2, width * 0.36 - half_b, bp_y2, fill=bp_line_color, width=2, dash=(4, 2))
+        c.create_text(
+            bp_x - 36,
+            (bp_y1 + bp_y2) * 0.5,
+            text=f"89BP\n({'FECH.' if bp_closed else 'AB.'})",
+            fill="#ffffff",
+            font=("Consolas", 8, "bold")
+        )
 
-        c.create_line(width * 0.35, height * 0.36 + b_size / 2, width * 0.35, height * 0.50, fill=line1_color, width=3)
-        c.create_line(width * 0.65, height * 0.36 + b_size / 2, width * 0.65, height * 0.50, fill=line2_color, width=3)
+        bus_inf_y = height * 0.48
+        c.create_line(width * 0.36, cy_breakers + half_b, width * 0.36, bus_inf_y, fill=line1_color, width=3)
+        c.create_line(width * 0.64, cy_breakers + half_b, width * 0.64, bus_inf_y, fill=line2_color, width=3)
 
         bus_inf_color = energized_green if bus_inf_active else deenergized_color
+        c.create_line(width * 0.36, bus_inf_y, width * 0.64, bus_inf_y, fill=bus_inf_color, width=3)
 
-        c.create_line(width * 0.35, height * 0.50, width * 0.65, height * 0.50, fill=bus_inf_color, width=3)
-        c.create_line(width * 0.50, height * 0.50, width * 0.50, height * 0.72, fill=bus_inf_color, width=3)
+        tr_x = width * 0.48
+        t1_y = height * 0.56
+        t1_x1 = tr_x
+        t1_x2 = tr_x + max(58.0, width * 0.085)
 
-        c.create_line(width * 0.50, height * 0.60, width * 0.61, height * 0.60, fill=bus_inf_color, width=2)
+        r_tr = max(16.0, min(25.0, min(width, height) * 0.042))
+        cy_tr_top = height * 0.69
+        cy_tr_bot = cy_tr_top + r_tr * 1.35
+
+        c.create_line(tr_x, bus_inf_y, tr_x, cy_tr_top - r_tr, fill=bus_inf_color, width=3)
+
         t1_line_color = "#ff5252" if b3_closed else deenergized_color
-        self._draw_disconnector_89(c, width * 0.61, height * 0.60, width * 0.71, height * 0.60, b3_closed, t1_line_color, motorized=False)
-        c.create_text(width * 0.66, height * 0.56, text=f"89T1 ({'TERRA' if b3_closed else 'AB.'})", fill="#ff5252" if b3_closed else "#ffffff", font=("Consolas", 8, "bold"))
+        self._draw_disconnector_89(c, t1_x1, t1_y, t1_x2, t1_y, b3_closed, t1_line_color, motorized=False)
+        c.create_text(
+            (t1_x1 + t1_x2) * 0.5 + 8,
+            t1_y + 13,
+            text=f"89T1 ({'TERRA' if b3_closed else 'AB.'})",
+            fill="#ff5252" if b3_closed else "#ffffff",
+            font=("Consolas", 8, "bold")
+        )
 
-        c.create_line(width * 0.71, height * 0.60, width * 0.71, height * 0.69, fill="#cfd8dc", width=2)
-        c.create_line(width * 0.67, height * 0.69, width * 0.75, height * 0.69, fill="#cfd8dc", width=2)
-        c.create_line(width * 0.685, height * 0.71, width * 0.735, height * 0.71, fill="#cfd8dc", width=2)
-        c.create_line(width * 0.70, height * 0.73, width * 0.72, height * 0.73, fill="#cfd8dc", width=1.5)
+        gnd_y = t1_y + 24
+        c.create_line(t1_x2, t1_y, t1_x2, gnd_y, fill="#cfd8dc", width=2)
+        c.create_line(t1_x2 - 12, gnd_y, t1_x2 + 12, gnd_y, fill="#cfd8dc", width=2.2)
+        c.create_line(t1_x2 - 8, gnd_y + 5, t1_x2 + 8, gnd_y + 5, fill="#cfd8dc", width=1.8)
+        c.create_line(t1_x2 - 4, gnd_y + 10, t1_x2 + 4, gnd_y + 10, fill="#cfd8dc", width=1.5)
 
         tr_color_top = energized_green if bus_inf_active else deenergized_color
         tr_color_bot = mv_color if bus_inf_active else deenergized_color
         tr_arrow_color = energized_green if bus_inf_active else deenergized_color
         tr_text_status = "ENERGIZADO" if bus_inf_active else "DESENERGIZADO"
-        r_tr = min(width, height) * 0.045
-        r_tr = max(20, min(32, r_tr))
 
-        self._draw_transformer_tr(c, width * 0.50, height * 0.76, height * 0.76 + r_tr * 1.45, r_tr, tr_color_top, tr_color_bot, tr_arrow_color)
+        self._draw_transformer_tr(c, tr_x, cy_tr_top, cy_tr_bot, r_tr, tr_color_top, tr_color_bot, tr_arrow_color)
+        c.create_line(tr_x, cy_tr_bot + r_tr, tr_x, height * 0.90, fill=tr_color_bot, width=3)
+        c.create_text(tr_x - r_tr - 28, (cy_tr_top + cy_tr_bot) * 0.5 - 6, text="TR1", fill="#ffffff", font=("Consolas", 9, "bold"))
+        c.create_text(tr_x - r_tr - 28, (cy_tr_top + cy_tr_bot) * 0.5 + 8, text=f"{rated_mva:.0f}MVA", fill="#90a4ae", font=("Consolas", 8))
 
-        box_x1 = width * 0.50 + r_tr + 16
-        box_y1 = height * 0.71
-        box_x2 = box_x1 + 215
-        box_y2 = box_y1 + 98
-        c.create_rectangle(box_x1, box_y1, box_x2, box_y2, fill="#0d1117", outline="#37474f", width=1.5)
-        c.create_text(box_x1 + 10, box_y1 + 14, anchor="w", text=f"TR1: {tr_voltage:.1f} kV | TAP {tr_tap}", fill=energized_green if bus_inf_active else "#e53935", font=("Consolas", 8, "bold"))
-        c.create_text(box_x1 + 10, box_y1 + 32, anchor="w", text=f"CORR: {current_val:.1f} A | FREQ: {freq_val:.2f} Hz", fill="#ffd600" if bus_inf_active else "#90a4ae", font=("Consolas", 8))
-        c.create_text(box_x1 + 10, box_y1 + 50, anchor="w", text=f"TEMP: {tr_temp}°C | {tr_text_status}", fill=energized_green if bus_inf_active else "#e53935", font=("Consolas", 8, "bold"))
-        c.create_text(box_x1 + 10, box_y1 + 68, anchor="w", text=f"81U/81O: {'TRIP' if any_81_trip else 'OK'}", fill="#ff5252" if any_81_trip else "#00ff00", font=("Consolas", 8))
-        c.create_text(box_x1 + 10, box_y1 + 86, anchor="w", text=f"LATÊNCIA: {tr_latency} ms", fill="#64b5f6", font=("Consolas", 8))
+        box_x1 = tr_x + r_tr + 18
+        box_y1 = max(8.0, cy_tr_top - 16)
+        box_x2 = box_x1 + 225
+        box_y2 = box_y1 + 110
+        c.create_rectangle(box_x1, box_y1, box_x2, box_y2, fill="#0d1117", outline="#455a64", width=1.5)
 
-        c.create_text(width * 0.50, height * 0.95, text=f"TR1 (230/13.8kV) [{tr_text_status}] | Freq: {freq_val:.2f}Hz | Corr: {current_val:.1f}A | Latência: {tr_latency}ms", fill=energized_green if bus_inf_active else "#e53935", font=("Consolas", 9, "bold"))
+        rows_txt = [
+            (f"V: {tr_voltage:6.2f} kV | I: {current_val:5.1f} A", energized_green if bus_inf_active else "#e53935", True),
+            (f"P: {p_mw:6.2f} MW | S: {s_mva:5.2f} MVA", "#ffd600" if bus_inf_active else "#90a4ae", False),
+            (f"F: {freq_val:6.2f} Hz | TAP {tr_tap:02d}", "#00e5ff" if freq_val > 0 else "#90a4ae", False),
+            (f"TEMP: {tr_temp:4.1f} °C | {tr_text_status}", energized_green if bus_inf_active else "#e53935", True),
+            (f"81U/81O: {'TRIP' if any_81_trip else 'OK'} | LAT: {tr_latency:4.1f} ms", "#ff5252" if any_81_trip else "#64b5f6", False),
+        ]
+        for idx, (txt, col, is_bold) in enumerate(rows_txt):
+            yy = box_y1 + 11 + idx * 20
+            if idx > 0:
+                c.create_line(box_x1, yy - 9, box_x2, yy - 9, fill="#222d38", width=1)
+            c.create_text(
+                box_x1 + 8,
+                yy,
+                anchor="w",
+                text=txt,
+                fill=col,
+                font=("Consolas", 8, "bold" if is_bold else "normal")
+            )
+
+        c.create_text(
+            width * 0.50,
+            height * 0.96,
+            text=f"TR1 (230/13.8kV) [{tr_text_status}] | V: {tr_voltage:.1f}kV | I: {current_val:.1f}A | P: {p_mw:.2f}MW | F: {freq_val:.2f}Hz",
+            fill=energized_green if bus_inf_active else "#e53935",
+            font=("Consolas", 9, "bold")
+        )
+
+        self.refresh_measurements_panel()
 
     # =========================================================================
     # TELECOMANDO & INTERTRAVAMENTOS (CILO)
@@ -1002,7 +1448,8 @@ class SubstationSCADAApp(ctk.CTk):
         ctk.CTkButton(btn_grid, text="Trip 87T", fg_color="#c0392b", width=95, command=lambda: self.simulate_ansi_trip("87T", "Trip Diferencial TR1")).pack(side="left", padx=3)
         ctk.CTkButton(btn_grid, text="Trip 21", fg_color="#d35400", width=95, command=lambda: self.simulate_ansi_trip("21", "Proteção de Distância Zona 1")).pack(side="left", padx=3)
         ctk.CTkButton(btn_grid, text="Trip 67", fg_color="#e67e22", width=95, command=lambda: self.simulate_ansi_trip("67", "Sobrecorrente Direcional")).pack(side="left", padx=3)
-        ctk.CTkButton(btn_grid, text="Trip 25", fg_color="#8e44ad", width=95, command=lambda: self.simulate_ansi_trip("25", "Checagem de Sincronismo")).pack(side="left", padx=3)
+        ctk.CTkButton(btn_grid, text="Teste Falha 25", fg_color="#8e44ad", width=115, command=self.simulate_ansi25_failure).pack(side="left", padx=3)
+        ctk.CTkButton(btn_grid, text="Normalizar 25", fg_color="#16a085", width=105, command=self.reset_ansi25).pack(side="left", padx=3)
         ctk.CTkButton(btn_grid, text="Trip 59", fg_color="#2980b9", width=95, command=lambda: self.simulate_ansi_trip("59", "Proteção de Sobretensão 230kV")).pack(side="left", padx=3)
 
         f81_frame = ctk.CTkFrame(tab, fg_color="#1b222c")
@@ -1318,13 +1765,11 @@ class SubstationSCADAApp(ctk.CTk):
             st_num = self.goose_st_num
             sq_num = self.goose_sq_num
             ev_id = self.goose_event_id
+        m = self._compute_electrical_measurements()
         with self.state_lock:
             st_52l1 = 'CLOSED' if self.bay_status['52L1']['closed'] else 'OPEN'
             st_89bp = 'CLOSED' if self.bay_status['89BP']['closed'] else 'OPEN'
             st_89t1 = 'CLOSED' if self.bay_status['89T1']['closed'] else 'OPEN'
-            hz_v = self.freq_hz
-            kv_v = self.transf_status['voltage']
-            amp_v = self.transf_status['current']
             u81_t = self.prot_81['81U_tripped']
             u81_p = self.prot_81['81U_pickup']
             o81_t = self.prot_81['81O_tripped']
@@ -1340,7 +1785,7 @@ class SubstationSCADAApp(ctk.CTk):
             f"    ├─ 📄 XSWI1_BP.Pos.stVal = {st_89bp} (89BP)\n"
             f"    ├─ 📄 XSWI2_T1.Pos.stVal = {st_89t1} (89T1)\n"
             f"    ├─ 📄 CSWI1.Pos.ctlModel = direct-with-normal-security (UDP {UDP_C_SERVER_PORT}/{UDP_PY_CMD_PORT})\n"
-            f"    ├─ 📄 MMXU1.Hz.mag.f = {hz_v:.2f} Hz | V = {kv_v:.1f} kV | I = {amp_v:.1f} A\n"
+            f"    ├─ 📄 MMXU1.Hz.mag.f = {m['freq_hz']:.2f} Hz | V = {m['voltage_kv']:.1f} kV | I = {m['current_a']:.1f} A | P = {m['p_mw']:.2f} MW\n"
             f"    ├─ 📄 PTUF1 (ANSI 81U).Op.general = {u81_t} (Pickup: {u81_p:.2f} Hz)\n"
             f"    ├─ 📄 PTOF1 (ANSI 81O).Op.general = {o81_t} (Pickup: {o81_p:.2f} Hz)\n"
             f"    └─ 🌐 GOOSE Dataset (stNum={st_num}, sqNum={sq_num}, Evento={ev_id})\n"
@@ -1425,7 +1870,7 @@ class SubstationSCADAApp(ctk.CTk):
             or any(tag in status_upper for tag in ("ABERTO", "ALERTA", "TRIP"))
         )
         val_bool = not is_false_event
-        iface_escolhida = (self.interface_selecionada.get() or self._selected_iface_name).strip()
+        iface_escolhida = _clean_text(self.interface_selecionada.get() or self._selected_iface_name)
         if not iface_escolhida:
             return
 
@@ -1448,7 +1893,7 @@ class SubstationSCADAApp(ctk.CTk):
             time.sleep(2.0)
             if not self.running or not SCAPY_AVAILABLE:
                 continue
-            iface_escolhida = (self._selected_iface_name or self.interface_selecionada.get()).strip()
+            iface_escolhida = _clean_text(self._selected_iface_name or self.interface_selecionada.get())
             if not iface_escolhida:
                 continue
 
@@ -1618,11 +2063,22 @@ class SubstationSCADAApp(ctk.CTk):
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 text=True,
+                encoding=("mbcs" if os.name == "nt" else "utf-8"),
+                errors="replace",
                 bufsize=1,
                 creationflags=creationflags,
             )
-            time.sleep(0.25)
-            if proc.poll() is not None:
+            time.sleep(0.35)
+            exit_code = proc.poll()
+            if exit_code is not None:
+                output = ""
+                try:
+                    if proc.stdout is not None:
+                        output = proc.stdout.read().strip()
+                except Exception:
+                    pass
+                with self.mms_lock:
+                    self.mms_last_error = output or f"O servidor MMS C encerrou durante a inicialização (código {exit_code})."
                 return False
 
             with self.mms_lock:
@@ -1648,58 +2104,44 @@ class SubstationSCADAApp(ctk.CTk):
                 return
 
             iface = self._selected_iface_name
-            target_ip = preferred_ip or self.resolve_interface_ipv4(iface)
+            requested_ip = preferred_ip if preferred_ip is not None else self.mms_ip_entry_value.get()
 
-        if self._start_c_mms_process(target_ip) or (target_ip != "0.0.0.0" and self._start_c_mms_process("0.0.0.0")):
+        try:
+            target_ip = self._validate_mms_bind_ip(iface, requested_ip)
+        except ValueError as exc:
+            with self.mms_lock:
+                self.mms_running = False
+                self.mms_port_active = None
+                self.mms_bind_ip = None
+                self.mms_last_error = str(exc)
             self._ui_call(self.update_mms_badge)
-            self._ui_call(self.refresh_nodes_tree)
-            ts = datetime.now().strftime("%H:%M:%S.%f")[:-3]
-            self._ui_call(self.log_soe, f"[{ts}] [MMS] Processo C ({C_MMS_EXE_NAME}) iniciado para {target_ip} (UDP {UDP_C_SERVER_PORT}/{UDP_PY_CMD_PORT}).\n")
+            self._ui_call(self.log_alarm, f"[MMS] {exc}\n")
             return
 
-        with self.mms_lock:
-            candidatos_ip = [target_ip] if target_ip else []
-            if "0.0.0.0" not in candidatos_ip:
-                candidatos_ip.append("0.0.0.0")
-
-            last_err = ""
-            for bind_ip in candidatos_ip:
-                for port in (102, 10102):
-                    srv = None
-                    try:
-                        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-                        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-                        srv.settimeout(0.5)
-                        srv.bind((bind_ip, port))
-                        srv.listen(5)
-                        self._mms_sock = srv
-                        self.mms_bind_ip = bind_ip
-                        self.mms_port_active = port
-                        self.mms_last_error = ""
-                        self.mms_running = True
-                        threading.Thread(target=self._loop_mms_server, daemon=True).start()
-                        self._ui_call(self.update_mms_badge)
-                        self._ui_call(self.refresh_nodes_tree)
-                        ts = datetime.now().strftime("%H:%M:%S.%f")[:-3]
-                        self._ui_call(self.log_soe, f"[{ts}] [MMS] Servidor IEC 61850 MMS (Python) escutando em {bind_ip}:{port} (Placa: {iface}).\n")
-                        return
-                    except Exception as exc:
-                        last_err = str(exc)
-                        if srv is not None:
-                            try:
-                                srv.close()
-                            except Exception:
-                                pass
-
-            self.mms_running = False
-            self.mms_port_active = None
-            self.mms_bind_ip = None
-            self.mms_last_error = last_err or "Falha no bind"
+        if not self._start_c_mms_process(target_ip):
+            exe_path = resolve_c_mms_exe_path()
+            detail = f"Não foi possível iniciar {C_MMS_EXE_NAME}"
+            if not exe_path:
+                detail += ": executável não encontrado no pacote, na pasta do projeto ou em build_mms."
+            else:
+                detail += f": {exe_path}. Verifique as DLLs e a saída do processo."
+            with self.mms_lock:
+                self.mms_running = False
+                self.mms_port_active = None
+                self.mms_bind_ip = None
+                self.mms_last_error = detail
+            self._ui_call(self.update_mms_badge)
+            self._ui_call(self.refresh_nodes_tree)
+            self._ui_call(self.log_alarm, f"[MMS] {detail}\n")
+            return
 
         self._ui_call(self.update_mms_badge)
         self._ui_call(self.refresh_nodes_tree)
         ts = datetime.now().strftime("%H:%M:%S.%f")[:-3]
-        self._ui_call(self.log_alarm, f"[{ts}] [MMS] Falha ao iniciar servidor em {target_ip}: {self.mms_last_error}\n")
+        self._ui_call(
+            self.log_soe,
+            f"[{ts}] [MMS] Servidor C/libiec61850 iniciado em {target_ip}:102 (UDP loopback {UDP_C_SERVER_PORT}/{UDP_PY_CMD_PORT}).\n",
+        )
 
     def stop_mms_server(self):
         with self.mms_lock:
@@ -1748,113 +2190,6 @@ class SubstationSCADAApp(ctk.CTk):
             raise TypeError("O valor BER deve ser bytes")
         value = bytes(value)
         return tag_bytes + self._encode_ber_len(len(value)) + value
-
-    def _wrap_tpkt_cotp_dt(self, payload: bytes) -> bytes:
-        cotp_dt = b"\x02\xf0\x80" + payload
-        tpkt_len = 4 + len(cotp_dt)
-        return b"\x03\x00" + tpkt_len.to_bytes(2, "big") + cotp_dt
-
-    def _build_mms_initiate_response(self) -> bytes:
-        init_resp_body = (
-            self._ber_tlv(0x80, (1024).to_bytes(4, "big")) +
-            self._ber_tlv(0x81, b"\x05") +
-            self._ber_tlv(0x82, b"\x05") +
-            self._ber_tlv(0x83, b"\x01") +
-            self._ber_tlv(0xA4, self._ber_tlv(0x82, b"\xEE\x1C"))
-        )
-        invoke_id = self._ber_tlv(0x80, b"\x01")
-        init_resp = self._ber_tlv(0x8B, init_resp_body)
-        return self._ber_tlv(0xA1, invoke_id + init_resp)
-
-    def _build_mms_namelist_response(self) -> bytes:
-        identifiers = [
-            b"E230kV_Substation",
-            b"Bay_L1_TR1$XCBR1$Pos$stVal",
-            b"Bay_L1_TR1$XSWI1_BP$Pos$stVal",
-            b"Bay_L1_TR1$XSWI2_T1$Pos$stVal",
-            b"Bay_L1_TR1$MMXU1$Hz$mag$f",
-            b"Bay_L1_TR1$MMXU1$V$mag$f",
-            b"Bay_L1_TR1$MMXU1$A$mag$f",
-            b"Bay_L1_TR1$PTUF1$Op$general",
-            b"Bay_L1_TR1$PTOF1$Op$general",
-        ]
-        seq_items = b"".join(self._ber_tlv(0x1A, item) for item in identifiers)
-        list_of_id = self._ber_tlv(0xA0, seq_items)
-        namelist_body = self._ber_tlv(0xA0, list_of_id)
-        invoke_id = self._ber_tlv(0x80, b"\x02")
-        namelist_resp = self._ber_tlv(0x81, namelist_body)
-        return self._ber_tlv(0xA1, invoke_id + namelist_resp)
-
-    def _build_mms_read_response(self) -> bytes:
-        with self.state_lock:
-            hz_bytes = f"{self.freq_hz:.2f}".encode("ascii")
-            v_bytes = f"{self.transf_status['voltage']:.1f}".encode("ascii")
-            a_bytes = f"{self.transf_status['current']:.1f}".encode("ascii")
-            xcbr_bytes = b"CLOSED" if self.bay_status["52L1"]["closed"] else b"OPEN"
-            u81_bytes = b"TRIP" if self.prot_81["81U_tripped"] else b"OK"
-            o81_bytes = b"TRIP" if self.prot_81["81O_tripped"] else b"OK"
-
-        access_results = b"".join([
-            self._ber_tlv(0x84, xcbr_bytes),
-            self._ber_tlv(0x87, hz_bytes),
-            self._ber_tlv(0x87, v_bytes),
-            self._ber_tlv(0x87, a_bytes),
-            self._ber_tlv(0x83, b"\xff" if u81_bytes == b"TRIP" else b"\x00"),
-            self._ber_tlv(0x83, b"\xff" if o81_bytes == b"TRIP" else b"\x00"),
-        ])
-        read_body = self._ber_tlv(0xA0, access_results)
-        invoke_id = self._ber_tlv(0x80, b"\x03")
-        read_resp = self._ber_tlv(0x84, read_body)
-        return self._ber_tlv(0xA1, invoke_id + read_resp)
-
-    def _handle_mms_client(self, conn: socket.socket):
-        conn.settimeout(2.0)
-        try:
-            data = conn.recv(4096)
-            if not data:
-                return
-
-            if len(data) >= 11 and data[0:2] == b"\x03\x00" and data[5] == 0xE0:
-                client_src_ref = data[8:10]
-                server_src_ref = b"\x00\x02"
-                cotp_cc = bytes([0x06, 0xD0]) + client_src_ref + server_src_ref + b"\x00"
-                tpkt_cc = b"\x03\x00" + (4 + len(cotp_cc)).to_bytes(2, "big") + cotp_cc
-                conn.sendall(tpkt_cc)
-
-                try:
-                    data = conn.recv(4096)
-                except socket.timeout:
-                    return
-                if not data:
-                    return
-
-            if b"\x8b" in data or b"\xa8" in data:
-                mms_pdu = self._build_mms_initiate_response()
-            elif b"\x01" in data and len(data) < 64:
-                mms_pdu = self._build_mms_namelist_response()
-            else:
-                mms_pdu = self._build_mms_read_response()
-
-            conn.sendall(self._wrap_tpkt_cotp_dt(mms_pdu))
-        except Exception as exc:
-            self._report_protocol_error("MMS", exc)
-
-    def _loop_mms_server(self):
-        while self.running and self.mms_running:
-            srv = self._mms_sock
-            if srv is None:
-                break
-            try:
-                conn, _addr = srv.accept()
-            except socket.timeout:
-                continue
-            except OSError:
-                break
-            except Exception:
-                continue
-
-            with conn:
-                self._handle_mms_client(conn)
 
     # =========================================================================
     # COMANDOS, DISCREPÂNCIA, PROTEÇÃO ANSI E TELEMETRIA
@@ -1922,7 +2257,53 @@ class SubstationSCADAApp(ctk.CTk):
         self.log_alarm(msg)
         self.log_soe(msg)
 
+    def simulate_ansi25_failure(self):
+        with self.state_lock:
+            self.sync_check["transfer_voltage_kv"] = 200.0
+            self.sync_check["transfer_frequency_hz"] = 59.50
+            self.sync_check["transfer_phase_deg"] = 30.0
+            _sync_ok, reason = self._check_ansi25_sync()
+
+        self.lbl_prot_status.configure(text="ANSI 25: BLOQUEIO DE SINCRONISMO ATIVO", text_color="#e74c3c")
+        ts = datetime.now().strftime("%H:%M:%S.%f")[:-3]
+        msg = f"[{ts}] [ANSI 25] Teste de falta de sincronismo aplicado. Fechamento em paralelo bloqueado: {reason}\n"
+        self.log_alarm(msg)
+        self.log_soe(msg)
+        self.log_prot(msg)
+        if hasattr(self, "lbl_cilo_feedback"):
+            self.lbl_cilo_feedback.configure(text="ANSI 25 BLOQUEANDO: fontes fora de sincronismo.", text_color="#ff5252")
+
+    def reset_ansi25(self):
+        with self.state_lock:
+            self.sync_check["line_voltage_kv"] = 230.0
+            self.sync_check["transfer_voltage_kv"] = 230.0
+            self.sync_check["transfer_frequency_hz"] = 60.0
+            self.sync_check["line_phase_deg"] = 0.0
+            self.sync_check["transfer_phase_deg"] = 0.0
+            sync_ok, reason = self._check_ansi25_sync()
+
+        if sync_ok:
+            status_text = "ANSI 25: PERMISSIVO DE SINCRONISMO DISPONÍVEL"
+            status_color = "#00ff00"
+            result_text = "Condições de sincronismo normalizadas; permissivo disponível."
+        else:
+            status_text = "ANSI 25: BLOQUEIO DE SINCRONISMO ATIVO"
+            status_color = "#e74c3c"
+            result_text = f"Permissivo ainda bloqueado: {reason}"
+        self.lbl_prot_status.configure(text=status_text, text_color=status_color)
+        ts = datetime.now().strftime("%H:%M:%S.%f")[:-3]
+        msg = f"[{ts}] [ANSI 25] {result_text}\n"
+        self.log_alarm(msg)
+        self.log_soe(msg)
+        self.log_prot(msg)
+        if hasattr(self, "lbl_cilo_feedback"):
+            self.lbl_cilo_feedback.configure(text="ANSI 25 OK: permissivo de sincronismo disponível.", text_color="#00ff00")
+
     def simulate_ansi_trip(self, ansi_code, description):
+        if str(ansi_code).strip() == "25":
+            self.simulate_ansi25_failure()
+            return
+
         with self.state_lock:
             self.transf_status["current"] = 0.0
             self.transf_status["voltage"] = 0.0
@@ -1970,6 +2351,11 @@ class SubstationSCADAApp(ctk.CTk):
             self.prot_81["81O_tripped"] = False
             self.prot_81["81U_timer"] = 0.0
             self.prot_81["81O_timer"] = 0.0
+            self.sync_check["line_voltage_kv"] = 230.0
+            self.sync_check["transfer_voltage_kv"] = 230.0
+            self.sync_check["transfer_frequency_hz"] = 60.0
+            self.sync_check["line_phase_deg"] = 0.0
+            self.sync_check["transfer_phase_deg"] = 0.0
 
         if hasattr(self, "slider_freq"):
             self.slider_freq.set(60.0)
@@ -2031,9 +2417,6 @@ class SubstationSCADAApp(ctk.CTk):
         self.update_mms_badge()
         self._drain_protocol_errors()
 
-        if str(self.tabview.get()) == "Diagrama Unifilar":
-            self.draw_mimic_diagram()
-
         with self.state_lock:
             energized = self.is_bay_energized()
             has_v = self.has_any_voltage_reference()
@@ -2063,6 +2446,11 @@ class SubstationSCADAApp(ctk.CTk):
 
         with self.state_lock:
             freq_final = self.freq_hz
+
+        if str(self.tabview.get()) == "Diagrama Unifilar":
+            self.draw_mimic_diagram()
+        else:
+            self.refresh_measurements_panel()
 
         self.y_curr.pop(0)
         self.y_curr.append(curr_val)

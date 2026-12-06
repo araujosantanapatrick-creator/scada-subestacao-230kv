@@ -1,16 +1,18 @@
-﻿# ⚡ Supervisório para Simulação SCADA 230kV (Diário de um Comissionador - Ep. 11)
+﻿# ⚡ Supervisório para Simulação SCADA 230kV (Diário de um Comissionador - Ep. 18)
 
-[![Download v1.1.0](https://img.shields.io/badge/Download-v1.1.0_(3_partes_.rar)-2ea44f?style=for-the-badge&logo=github)](https://github.com/araujosantanapatrick-creator/scada-subestacao-230kv/releases/tag/v1.1.0)
+[![Download v2.0.0](https://img.shields.io/badge/Download-v2.0.0_(3_partes_.rar)-2ea44f?style=for-the-badge&logo=github)](https://github.com/araujosantanapatrick-creator/scada-subestacao-230kv/releases/tag/v2.0.0)
 
-> **Nota de Instalação (v1.1.0):** Baixe as **3 partes .rar** (SCADA_230kV_v1.1.0.part1.rar, part2.rar e part3.rar) na página da release e extraia a primeira parte com o **WinRAR** para obter SCADA_230kV.zip.
+> **Nota de Instalação (v2.0.0):** Baixe as **3 partes .rar** (SCADA_230kV_v2.0.0.part1.rar, part2.rar e part3.rar) na página da release e extraia a primeira parte com o **WinRAR** para obter SCADA_230kV.zip.
 
-Sistema supervisório para simulação SCADA de subestação de alta tensão (230kV) desenvolvido em **Python** e **C (`libiec61850`)**, integrando lógicas de intertravamento **CILO**, funções de proteção **ANSI** (incluindo **81U** e **81O**), servidor **MMS** em C com ponte **UDP**, publicação **GOOSE** em Layer 2 (`0x88B8`), transmissão **Sampled Values** (`0x88BA`) e diagnóstico de rede via **Scapy / Npcap** e **OMICRON IEDScout**.
+Sistema supervisório totalmente repaginado para simulação SCADA de subestação de alta tensão (230kV) desenvolvido em **Python** e **C (`libiec61850`)**, agora com novos atributos, medição elétrica trifásica (`MMXU1`), relatórios **URCB** (`urcb01`) e **BRCB** (`brcb01`), detecção automática de placas de rede em qualquer máquina *host* com atribuição manual de IP, lógicas de intertravamento **CILO**, funções de proteção **ANSI** (incluindo **81U** e **81O**), servidor **MMS** em C com ponte **UDP**, publicação **GOOSE** em Layer 2 (`0x88B8`) com envio de **heartbeat** e controle de `stNum`/`sqNum`, transmissão **Sampled Values** (`0x88BA`) e diagnóstico de rede via **Scapy / Npcap** e **OMICRON IEDScout**.
+
+Desenvolvido devido ao alto custo de licenciamento de ferramentas comerciais voltadas para envio, simulação e análise de **GOOSE**, **MMS** e **Sampled Values (SV)**, este software SCADA foi criado com o único intuito de auxiliar nas práticas de laboratório e na validação de conceitos dessa área.
 
 ## 🚀 Tecnologias e Ferramentas
 
 - **Linguagens:** Python, C (`libiec61850`)
 - **Interface Gráfica (GUI):** CustomTkinter, Matplotlib (Modo Escuro / Padrão Industrial)
-- **Protocolos e Redes:** IEC 61850 (MMS via VMnet8 `192.168.199.1`, GOOSE `0x88B8`, Sampled Values `0x88BA`), ponte UDP (`50102`/`50103`), Scapy / Npcap
+- **Protocolos e Redes:** IEC 61850 (MMS com detecção automática de placa e IP manual / VMnet8 `192.168.199.10`, URCB/BRCB, GOOSE `0x88B8` com heartbeat e `stNum`/`sqNum`, Sampled Values `0x88BA`), ponte UDP (`50102`/`50103`), Scapy / Npcap
 - **Ferramentas de Diagnóstico e Build:** OMICRON IEDScout, Wireshark, PyInstaller, PowerShell
 
 ## ⚙️ Principais Funcionalidades e Telas do Sistema
@@ -56,11 +58,26 @@ Registro cronológico no Logger SOE dos comandos de abertura e fechamento enviad
 
 ![SOE e Tendência ANSI](assets/13-soe-tendencia-ansi.png)
 
+### 14. SCADA Repaginado — Detecção de Rede, IP Manual e Medição Trifásica (MMXU1)
+Interface repaginada na `VMnet8` (`192.168.199.10`) com servidor MMS (`C-LIB`) ativo, seleção automática de placa, configuração manual de IP e painel de medição elétrica trifásica em tempo real.
+
+![SCADA Repaginado e Medição MMXU1](assets/14-scada-repaginado-mmxu1.png)
+
+### 15. Relatórios Buffered (`brcb01`) e Unbuffered (`urcb01`) no OMICRON IEDScout
+Validação de `urcb01` e `brcb01` no `LLN0` (`dsBay`) com *General Interrogation* (`GI`), atualizações espontâneas por `DataChange` e envio contínuo de mensagens **GOOSE** com **heartbeat**.
+
+![Relatórios BRCB e URCB no IEDScout](assets/15-iedscout-brcb-urcb.png)
+
+### 16. Comando Remoto (`Operate`) no Disjuntor 52L1 (`XCBR1.Pos`) via OMICRON IEDScout
+Execução e confirmação (`Operate succeeded`) de comando remoto no `52L1` com atualização imediata dos relatórios e estados do bay.
+
+![Comando Operate 52L1 no IEDScout](assets/16-iedscout-operate-52l1.png)
+
 ## 📂 Estrutura do Projeto (`C:\SCADA_230kV`)
 
-- `scada_subestacao_230kv.py` — Supervisório principal, lógica CILO, proteção ANSI (`81U`/`81O`), GOOSE, SV, ponte UDP e controle do servidor MMS.
-- `iec61850_mms_server.c` — Servidor IEC 61850 MMS em C (`libiec61850`) com ponte UDP (`50102`/`50103`).
+- `scada_subestacao_230kv.py` — Supervisório principal repaginado, detecção de placas de rede, IP manual, lógica CILO, proteção ANSI (`81U`/`81O`), GOOSE com heartbeat, SV, ponte UDP e controle do servidor MMS.
+- `iec61850_mms_server.c` — Servidor IEC 61850 MMS em C (`libiec61850`) com suporte a `URCB`/`BRCB` e ponte UDP (`50102`/`50103`).
 - `gerar_SCADA_230kV.ps1` — Script de empacotamento com PyInstaller em `C:\SCADA_230kV`.
 - `README.md` — Documentação do projeto e registro de alterações.
-- `assets/` — Pasta com as imagens de referência do sistema (`01` a `13`).
+- `assets/` — Pasta com as imagens de referência do sistema (`01` a `16`).
 - `.gitignore` — Regras de exclusão do controle de versão.
