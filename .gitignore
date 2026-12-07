@@ -8,3 +8,6 @@ dist/
 *.exe
 *.dll
 libiec61850/
+
+*.iso
+build_pyinstaller/
