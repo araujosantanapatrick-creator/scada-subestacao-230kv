@@ -64,6 +64,7 @@ static DataAttribute* g_da_xcbr1_q = NULL;
 static DataAttribute* g_da_xcbr1_t = NULL;
 static DataAttribute* g_da_xcbr1_ctlmodel = NULL;
 static DataAttribute* g_da_xcbr2_pos = NULL;
+static DataAttribute* g_da_xcbr2_ctlmodel = NULL;
 static DataAttribute* g_da_xswi1_pos = NULL;
 static DataAttribute* g_da_xswi2_pos = NULL;
 static DataAttribute* g_da_mmxu1_hz = NULL;
@@ -454,6 +455,9 @@ static IedModel* build_substation_model(void)
     g_da_xcbr2_pos = DataAttribute_create("stVal",
         (ModelNode*)xcbr2_pos, IEC61850_CODEDENUM, IEC61850_FC_ST,
         TRG_OPT_DATA_CHANGED, 0, 0);
+    g_da_xcbr2_ctlmodel = DataAttribute_create("ctlModel",
+        (ModelNode*)xcbr2_pos, IEC61850_ENUMERATED, IEC61850_FC_CF,
+        0, 0, 0);
     create_dpc_control_structure(xcbr2_pos);
 
     LogicalNode* xswi1 = LogicalNode_create("XSWI1_BP", ld);
@@ -534,8 +538,50 @@ static IedModel* build_substation_model(void)
         return model;
     }
 
+    /*
+     * Reporting dedicado ao disjuntor 52L2.
+     * A configuracao existente dsBay/urcb01/brcb01 permanece inalterada.
+     */
+    DataSet* ds_52l2 = DataSet_create("ds52L2", lln0);
+    if (!ds_52l2) {
+        fprintf(stderr, "[MMS][ERRO] Nao foi possivel criar ds52L2.\n");
+        return model;
+    }
+
+    /* Mesmo conjunto de membros do dsBay, mantendo DataSet independente. */
+    bool dataset_52l2_ok = true;
+    dataset_52l2_ok &= add_dataset_entry(ds_52l2, "XCBR1$ST$Pos$stVal");
+    dataset_52l2_ok &= add_dataset_entry(ds_52l2, "XCBR2$ST$Pos$stVal");
+    dataset_52l2_ok &= add_dataset_entry(ds_52l2, "XSWI1_BP$ST$Pos$stVal");
+    dataset_52l2_ok &= add_dataset_entry(ds_52l2, "XSWI2_T1$ST$Pos$stVal");
+    dataset_52l2_ok &= add_dataset_entry(ds_52l2, "MMXU1$MX$Hz$mag$f");
+    dataset_52l2_ok &= add_dataset_entry(ds_52l2, "MMXU1$MX$V$mag$f");
+    dataset_52l2_ok &= add_dataset_entry(ds_52l2, "MMXU1$MX$A$mag$f");
+    dataset_52l2_ok &= add_dataset_entry(ds_52l2, "PTUF1$ST$Op$general");
+    dataset_52l2_ok &= add_dataset_entry(ds_52l2, "PTOF1$ST$Op$general");
+
+    if (!dataset_52l2_ok) {
+        fprintf(stderr, "[MMS][ERRO] ds52L2 incompleto; RCBs do 52L2 nao criados.\n");
+        return model;
+    }
+
+    ReportControlBlock* urcb_52l2 = ReportControlBlock_create(
+        "urcb02", lln0, "urcb02", false, "ds52L2", 1,
+        report_triggers, urcb_options, 50, 60000);
+
+    ReportControlBlock* brcb_52l2 = ReportControlBlock_create(
+        "brcb02", lln0, "brcb02", true, "ds52L2", 1,
+        report_triggers, brcb_options, 50, 60000);
+
+    if (!urcb_52l2 || !brcb_52l2) {
+        fprintf(stderr, "[MMS][ERRO] Falha ao criar URCB/BRCB do 52L2.\n");
+        return model;
+    }
+
     printf("[MMS] DataSet dsBay: %d membros.\n", DataSet_getSize(ds_bay));
-    printf("[MMS] URCB urcb01 e BRCB brcb01 criados no LLN0.\n");
+    printf("[MMS] URCB urcb01 e BRCB brcb01 criados no LLN0 (configuracao existente).\n");
+    printf("[MMS] DataSet ds52L2: %d membros (mesmos membros de dsBay).\n", DataSet_getSize(ds_52l2));
+    printf("[MMS] URCB urcb02 e BRCB brcb02 criados para 52L2 no LLN0.\n");
     return model;
 }
 
@@ -660,6 +706,12 @@ static bool configure_and_start_server(IedServer server,
         check_handler_xcbr1, (void*)"52L1");
     IedServer_setControlHandler(server, xcbr1_pos,
         control_handler_xcbr1, (void*)"52L1");
+
+    if (!g_da_xcbr2_ctlmodel) {
+        fprintf(stderr,
+            "[ERRO] Atributo XCBR2.Pos.ctlModel nao foi criado no modelo IEC 61850.\\n");
+        return false;
+    }
 
     IedServer_updateCtlModel(server, xcbr2_pos, CONTROL_MODEL_DIRECT_NORMAL);
     IedServer_setPerformCheckHandler(server, xcbr2_pos,
