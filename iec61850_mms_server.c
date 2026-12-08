@@ -64,9 +64,17 @@ static DataAttribute* g_da_xcbr1_q = NULL;
 static DataAttribute* g_da_xcbr1_t = NULL;
 static DataAttribute* g_da_xcbr1_ctlmodel = NULL;
 static DataAttribute* g_da_xcbr2_pos = NULL;
+static DataAttribute* g_da_xcbr2_q = NULL;
+static DataAttribute* g_da_xcbr2_t = NULL;
 static DataAttribute* g_da_xcbr2_ctlmodel = NULL;
 static DataAttribute* g_da_xswi1_pos = NULL;
+static DataAttribute* g_da_xswi1_q = NULL;
+static DataAttribute* g_da_xswi1_t = NULL;
+static DataAttribute* g_da_xswi1_ctlmodel = NULL;
 static DataAttribute* g_da_xswi2_pos = NULL;
+static DataAttribute* g_da_xswi2_q = NULL;
+static DataAttribute* g_da_xswi2_t = NULL;
+static DataAttribute* g_da_xswi2_ctlmodel = NULL;
 static DataAttribute* g_da_mmxu1_hz = NULL;
 static DataAttribute* g_da_mmxu1_v = NULL;
 static DataAttribute* g_da_mmxu1_a = NULL;
@@ -105,14 +113,24 @@ static bool wait_python_operate_confirm(uint32_t seq, bool close_cmd,
         Semaphore_wait(g_state_lock);
         bool got_ack = (g_state.ack_received && g_state.ack_seq == seq);
         bool accepted = g_state.ack_accepted;
-        int current_pos = (bay && strcmp(bay, "52L2") == 0)
-            ? g_state.pos_52l2 : g_state.pos_52l1;
+        int current_pos;
+        if (bay && strcmp(bay, "52L2") == 0)
+            current_pos = g_state.pos_52l2;
+        else if (bay && strcmp(bay, "89BP") == 0)
+            current_pos = g_state.sw_89bp;
+        else if (bay && strcmp(bay, "89T1") == 0)
+            current_pos = g_state.sw_89t1;
+        else
+            current_pos = g_state.pos_52l1;
+        int expected_pos = (bay &&
+            (strcmp(bay, "89BP") == 0 || strcmp(bay, "89T1") == 0))
+            ? (close_cmd ? 1 : 0) : target_pos;
         Semaphore_post(g_state_lock);
 
         if (got_ack) {
             if (!accepted)
                 return false;
-            if (current_pos == target_pos)
+            if (current_pos == expected_pos)
                 return true;
         }
         Thread_sleep(20);
@@ -310,6 +328,8 @@ static void apply_json_update(const char* line)
     if (parse_json_int(line, "52L2", &iv)) {
         g_state.pos_52l2 = (iv == 2) ? 2 : ((iv == 0) ? 0 : 1);
         g_state.dirty = true;
+        printf("[UDP-52L2] iv=%d -> pos_52l2=%d\n", iv, g_state.pos_52l2);
+        fflush(stdout);
     }
     if (parse_json_int(line, "89BP", &iv)) {
         g_state.sw_89bp = (iv != 0) ? 1 : 0;
@@ -455,6 +475,10 @@ static IedModel* build_substation_model(void)
     g_da_xcbr2_pos = DataAttribute_create("stVal",
         (ModelNode*)xcbr2_pos, IEC61850_CODEDENUM, IEC61850_FC_ST,
         TRG_OPT_DATA_CHANGED, 0, 0);
+    g_da_xcbr2_q = DataAttribute_create("q", (ModelNode*)xcbr2_pos,
+        IEC61850_QUALITY, IEC61850_FC_ST, 0, 0, 0);
+    g_da_xcbr2_t = DataAttribute_create("t", (ModelNode*)xcbr2_pos,
+        IEC61850_TIMESTAMP, IEC61850_FC_ST, 0, 0, 0);
     g_da_xcbr2_ctlmodel = DataAttribute_create("ctlModel",
         (ModelNode*)xcbr2_pos, IEC61850_ENUMERATED, IEC61850_FC_CF,
         0, 0, 0);
@@ -465,12 +489,26 @@ static IedModel* build_substation_model(void)
     g_da_xswi1_pos = DataAttribute_create("stVal",
         (ModelNode*)xswi1_pos, IEC61850_CODEDENUM, IEC61850_FC_ST,
         TRG_OPT_DATA_CHANGED, 0, 0);
+    g_da_xswi1_q = DataAttribute_create("q", (ModelNode*)xswi1_pos,
+        IEC61850_QUALITY, IEC61850_FC_ST, 0, 0, 0);
+    g_da_xswi1_t = DataAttribute_create("t", (ModelNode*)xswi1_pos,
+        IEC61850_TIMESTAMP, IEC61850_FC_ST, 0, 0, 0);
+    g_da_xswi1_ctlmodel = DataAttribute_create("ctlModel", (ModelNode*)xswi1_pos,
+        IEC61850_ENUMERATED, IEC61850_FC_CF, 0, 0, 0);
+    create_dpc_control_structure(xswi1_pos);
 
     LogicalNode* xswi2 = LogicalNode_create("XSWI2_T1", ld);
     DataObject* xswi2_pos = DataObject_create("Pos", (ModelNode*)xswi2, 0);
     g_da_xswi2_pos = DataAttribute_create("stVal",
         (ModelNode*)xswi2_pos, IEC61850_CODEDENUM, IEC61850_FC_ST,
         TRG_OPT_DATA_CHANGED, 0, 0);
+    g_da_xswi2_q = DataAttribute_create("q", (ModelNode*)xswi2_pos,
+        IEC61850_QUALITY, IEC61850_FC_ST, 0, 0, 0);
+    g_da_xswi2_t = DataAttribute_create("t", (ModelNode*)xswi2_pos,
+        IEC61850_TIMESTAMP, IEC61850_FC_ST, 0, 0, 0);
+    g_da_xswi2_ctlmodel = DataAttribute_create("ctlModel", (ModelNode*)xswi2_pos,
+        IEC61850_ENUMERATED, IEC61850_FC_CF, 0, 0, 0);
+    create_dpc_control_structure(xswi2_pos);
 
     LogicalNode* mmxu1 = LogicalNode_create("MMXU1", ld);
     g_da_mmxu1_hz = create_analog_mag_f(mmxu1, "Hz");
@@ -538,17 +576,12 @@ static IedModel* build_substation_model(void)
         return model;
     }
 
-    /*
-     * Reporting dedicado ao disjuntor 52L2.
-     * A configuracao existente dsBay/urcb01/brcb01 permanece inalterada.
-     */
     DataSet* ds_52l2 = DataSet_create("ds52L2", lln0);
     if (!ds_52l2) {
         fprintf(stderr, "[MMS][ERRO] Nao foi possivel criar ds52L2.\n");
         return model;
     }
 
-    /* Mesmo conjunto de membros do dsBay, mantendo DataSet independente. */
     bool dataset_52l2_ok = true;
     dataset_52l2_ok &= add_dataset_entry(ds_52l2, "XCBR1$ST$Pos$stVal");
     dataset_52l2_ok &= add_dataset_entry(ds_52l2, "XCBR2$ST$Pos$stVal");
@@ -578,14 +611,50 @@ static IedModel* build_substation_model(void)
         return model;
     }
 
+    DataSet* ds_89bp = DataSet_create("ds89BP", lln0);
+    DataSet* ds_89t1 = DataSet_create("ds89T1", lln0);
+
+    if (!ds_89bp || !ds_89t1 ||
+        !add_dataset_entry(ds_89bp, "XSWI1_BP$ST$Pos$stVal") ||
+        !add_dataset_entry(ds_89bp, "XSWI1_BP$ST$Pos$q") ||
+        !add_dataset_entry(ds_89bp, "XSWI1_BP$ST$Pos$t") ||
+        !add_dataset_entry(ds_89t1, "XSWI2_T1$ST$Pos$stVal") ||
+        !add_dataset_entry(ds_89t1, "XSWI2_T1$ST$Pos$q") ||
+        !add_dataset_entry(ds_89t1, "XSWI2_T1$ST$Pos$t")) {
+        fprintf(stderr, "[MMS][ERRO] Falha ao criar DataSets ds89BP/ds89T1.\n");
+        return model;
+    }
+
+    ReportControlBlock* urcb_89bp = ReportControlBlock_create(
+        "urcb03", lln0, "urcb03", false, "ds89BP", 1,
+        report_triggers, urcb_options, 50, 60000);
+
+    ReportControlBlock* brcb_89bp = ReportControlBlock_create(
+        "brcb03", lln0, "brcb03", true, "ds89BP", 1,
+        report_triggers, brcb_options, 50, 60000);
+
+    ReportControlBlock* urcb_89t1 = ReportControlBlock_create(
+        "urcb04", lln0, "urcb04", false, "ds89T1", 1,
+        report_triggers, urcb_options, 50, 60000);
+
+    ReportControlBlock* brcb_89t1 = ReportControlBlock_create(
+        "brcb04", lln0, "brcb04", true, "ds89T1", 1,
+        report_triggers, brcb_options, 50, 60000);
+
+    if (!urcb_89bp || !brcb_89bp || !urcb_89t1 || !brcb_89t1) {
+        fprintf(stderr, "[MMS][ERRO] Falha ao criar URCB/BRCB das seccionadoras.\n");
+        return model;
+    }
+
     printf("[MMS] DataSet dsBay: %d membros.\n", DataSet_getSize(ds_bay));
-    printf("[MMS] URCB urcb01 e BRCB brcb01 criados no LLN0 (configuracao existente).\n");
-    printf("[MMS] DataSet ds52L2: %d membros (mesmos membros de dsBay).\n", DataSet_getSize(ds_52l2));
-    printf("[MMS] URCB urcb02 e BRCB brcb02 criados para 52L2 no LLN0.\n");
+    printf("[MMS] URCB urcb01 e BRCB brcb01 criados para 52L1.\n");
+    printf("[MMS] DataSet ds52L2: %d membros (conjunto original restaurado).\n", DataSet_getSize(ds_52l2));
+    printf("[MMS] URCB urcb02 e BRCB brcb02 criados para 52L2.\n");
+    printf("[MMS] DataSet ds89BP: %d membro; URCB urcb03 e BRCB brcb03 criados para 89BP.\n", DataSet_getSize(ds_89bp));
+    printf("[MMS] DataSet ds89T1: %d membro; URCB urcb04 e BRCB brcb04 criados para 89T1.\n", DataSet_getSize(ds_89t1));
     return model;
 }
 
-/* Cria o servidor com buffers explícitos para URCB e BRCB. */
 static IedServer create_configured_ied_server(IedModel* model)
 {
     IedServerConfig config = IedServerConfig_create();
@@ -651,6 +720,10 @@ static void sync_model_values(IedServer server)
             db_pos_52l2 = DBPOS_INTERMEDIATE_STATE;
         IedServer_updateDbposValue(server, g_da_xcbr2_pos, db_pos_52l2);
     }
+    if (g_da_xcbr2_q)
+        IedServer_updateQuality(server, g_da_xcbr2_q, q);
+    if (g_da_xcbr2_t)
+        IedServer_updateTimestampAttributeValue(server, g_da_xcbr2_t, &ts);
     if (g_da_xcbr1_q)
         IedServer_updateQuality(server, g_da_xcbr1_q, q);
     if (g_da_xcbr1_t)
@@ -658,9 +731,17 @@ static void sync_model_values(IedServer server)
     if (g_da_xswi1_pos)
         IedServer_updateDbposValue(server, g_da_xswi1_pos,
             bp_closed ? DBPOS_ON : DBPOS_OFF);
+    if (g_da_xswi1_q)
+        IedServer_updateQuality(server, g_da_xswi1_q, q);
+    if (g_da_xswi1_t)
+        IedServer_updateTimestampAttributeValue(server, g_da_xswi1_t, &ts);
     if (g_da_xswi2_pos)
         IedServer_updateDbposValue(server, g_da_xswi2_pos,
             t1_closed ? DBPOS_ON : DBPOS_OFF);
+    if (g_da_xswi2_q)
+        IedServer_updateQuality(server, g_da_xswi2_q, q);
+    if (g_da_xswi2_t)
+        IedServer_updateTimestampAttributeValue(server, g_da_xswi2_t, &ts);
     if (g_da_mmxu1_hz)
         IedServer_updateFloatAttributeValue(server, g_da_mmxu1_hz, hz);
     if (g_da_mmxu1_v)
@@ -709,7 +790,7 @@ static bool configure_and_start_server(IedServer server,
 
     if (!g_da_xcbr2_ctlmodel) {
         fprintf(stderr,
-            "[ERRO] Atributo XCBR2.Pos.ctlModel nao foi criado no modelo IEC 61850.\\n");
+            "[ERRO] Atributo XCBR2.Pos.ctlModel nao foi criado no modelo IEC 61850.\n");
         return false;
     }
 
@@ -718,6 +799,31 @@ static bool configure_and_start_server(IedServer server,
         check_handler_xcbr1, (void*)"52L2");
     IedServer_setControlHandler(server, xcbr2_pos,
         control_handler_xcbr1, (void*)"52L2");
+
+    DataObject* xswi1_pos = (DataObject*)
+        IedModel_getModelNodeByObjectReference(g_ied_model,
+            "E230kV_SubstationBay_L1_TR1/XSWI1_BP.Pos");
+    DataObject* xswi2_pos = (DataObject*)
+        IedModel_getModelNodeByObjectReference(g_ied_model,
+            "E230kV_SubstationBay_L1_TR1/XSWI2_T1.Pos");
+
+    if (!xswi1_pos || !xswi2_pos ||
+        !g_da_xswi1_ctlmodel || !g_da_xswi2_ctlmodel) {
+        fprintf(stderr, "[ERRO] Objetos/ctlModel das seccionadoras nao encontrados.\n");
+        return false;
+    }
+
+    IedServer_updateCtlModel(server, xswi1_pos, CONTROL_MODEL_DIRECT_NORMAL);
+    IedServer_setPerformCheckHandler(server, xswi1_pos,
+        check_handler_xcbr1, (void*)"89BP");
+    IedServer_setControlHandler(server, xswi1_pos,
+        control_handler_xcbr1, (void*)"89BP");
+
+    IedServer_updateCtlModel(server, xswi2_pos, CONTROL_MODEL_DIRECT_NORMAL);
+    IedServer_setPerformCheckHandler(server, xswi2_pos,
+        check_handler_xcbr1, (void*)"89T1");
+    IedServer_setControlHandler(server, xswi2_pos,
+        control_handler_xcbr1, (void*)"89T1");
 
     if (ip && ip[0] != '\0' && strcmp(ip, "0.0.0.0") != 0)
         IedServer_setLocalIpAddress(server, ip);

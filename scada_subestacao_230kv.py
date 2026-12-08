@@ -191,8 +191,6 @@ class SubstationSCADAApp(ctk.CTk):
         self.freq_target_hz = 60.0
         self.phase_angle = 0.0
 
-        # Grandezas independentes para a simulação da função ANSI 25.
-        # Os valores nominais representam duas fontes sincronizadas.
         self.sync_check = {
             "line_voltage_kv": 230.0,
             "transfer_voltage_kv": 230.0,
@@ -222,6 +220,10 @@ class SubstationSCADAApp(ctk.CTk):
         self.goose_event_id = "ESTADO_INICIAL"
         self.goose_val_bool = True
         self.goose_last_change_ts = time.time()
+        self.goose_switches = {
+            "89BP": {"st_num": 1, "sq_num": 0, "closed": bool(self.bay_status["89BP"]["closed"])},
+            "89T1": {"st_num": 1, "sq_num": 0, "closed": bool(self.bay_status["89T1"]["closed"])},
+        }
 
         self.sv_lock = threading.Lock()
         self.sv_running = False
@@ -287,6 +289,7 @@ class SubstationSCADAApp(ctk.CTk):
 
         self.thread_goose_hb = threading.Thread(target=self._loop_heartbeat_goose, daemon=True)
         self.thread_goose_hb.start()
+        self._publish_switch_goose(force_heartbeat=True)
 
         self.thread_sv = threading.Thread(target=self._loop_sampled_values, daemon=True)
         self.thread_sv.start()
@@ -376,7 +379,6 @@ class SubstationSCADAApp(ctk.CTk):
         if reason:
             payload["reason"] = str(reason)
         try:
-            # JSON compacto: o parser C reconhece explicitamente "ack":false.
             raw = (json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
             self._udp_tx_sock.sendto(raw, (UDP_BRIDGE_HOST, UDP_C_SERVER_PORT))
             return True
@@ -386,43 +388,42 @@ class SubstationSCADAApp(ctk.CTk):
 
     def _log_remote_operate_rejected(self, bay_id: str, reason: str):
         ts = datetime.now().strftime("%H:%M:%S.%f")[:-3]
-        msg = f"[{ts}] [MMS/UDP] COMANDO {bay_id} REJEITADO PELO CILO: {reason}\\n"
+        msg = f"[{ts}] [MMS/UDP] COMANDO {bay_id} REJEITADO PELO CILO: {reason}\n"
         self.log_alarm(msg)
         self.log_soe(msg)
         if hasattr(self, "lbl_cilo_feedback"):
-            self.lbl_cilo_feedback.configure(
-                text=f"BLOQUEIO CILO ({bay_id}): {reason}",
-                text_color="#ff5252"
-            )
+            self.lbl_cilo_feedback.configure(text=f"BLOQUEIO CILO ({bay_id}): {reason}", text_color="#ff5252")
 
     def _finish_remote_operate_ui(self, bay_id: str, close_target: bool):
         status_str = "FECHADO" if close_target else "ABERTO"
         self.draw_mimic_diagram()
         self.update_control_buttons_visual()
         self.refresh_nodes_tree()
-        self.enviar_pacote_goose(evento=f"POS_{bay_id}_MMS", status=status_str)
+        if bay_id in ("89BP", "89T1"):
+            self._publish_switch_goose()
+            object_ref = "XSWI1_BP" if bay_id == "89BP" else "XSWI2_T1"
+        else:
+            self.enviar_pacote_goose(evento=f"POS_{bay_id}_MMS", status=status_str)
+            object_ref = "XCBR1" if bay_id == "52L1" else "XCBR2"
         ts = datetime.now().strftime("%H:%M:%S.%f")[:-3]
-        msg = f"[{ts}] [MMS/UDP] Comando remoto XCBR{1 if bay_id == '52L1' else 2}.Pos -> {bay_id} {status_str}.\\n"
+        msg = f"[{ts}] [MMS/UDP] Comando remoto {object_ref}.Pos -> {bay_id} {status_str}.\n"
         self.log_alarm(msg)
         self.log_soe(msg)
-        self.send_udp_state_to_c()
 
     def _apply_remote_operate(self, bay_id: str, close_target: bool, seq: int):
-        if not self.running or bay_id not in ("52L1", "52L2"):
+        if not self.running:
             return
 
-        # A decisão CILO e a mudança de estado são atômicas.
         with self.state_lock:
             allowed, reason = self._check_cilo_interlock(bay_id, close_target)
             if allowed:
-                bay = self.bay_status[bay_id]
-                bay["closed"] = close_target
-                for pole in bay["poles"]:
-                    bay["poles"][pole] = close_target
-                bay["discrepancy"] = False
+                self.bay_status[bay_id]["closed"] = close_target
+                if bay_id in ("52L1", "52L2"):
+                    for pole in self.bay_status[bay_id]["poles"]:
+                        self.bay_status[bay_id]["poles"][pole] = close_target
+                    self.bay_status[bay_id]["discrepancy"] = False
                 self._recalc_electrical_state()
 
-        # O ACK contém o novo estado do disjuntor e é enviado antes da UI.
         self._send_udp_operate_ack(seq, allowed, reason if not allowed else "")
         if not allowed:
             self._ui_call(self._log_remote_operate_rejected, bay_id, reason)
@@ -445,8 +446,8 @@ class SubstationSCADAApp(ctk.CTk):
                     if not line:
                         continue
                     msg = json.loads(line)
-                    bay_id = msg.get("bay")
-                    if msg.get("cmd") == "OPERATE" and bay_id in ("52L1", "52L2"):
+                    if msg.get("cmd") == "OPERATE" and msg.get("bay") in ("52L1", "52L2", "89BP", "89T1"):
+                        bay_id = msg.get("bay")
                         raw_close = msg.get("close", msg.get("ctlVal", 1) == 2)
                         if isinstance(raw_close, bool):
                             close_target = raw_close
@@ -938,13 +939,10 @@ $jsonText = ConvertTo-Json -InputObject $result -Depth 4 -Compress
                     return False, "Barramento de transferência energizado: bloqueio de fechamento da 89BP."
 
         else:
-            # Abertura de disjuntores deve permanecer sempre disponível,
-            # inclusive para atuação de proteção/trip, independentemente da topologia.
             if bay_id in ("52L1", "52L2"):
                 return True, ""
 
             if bay_id == "89BP":
-                # A corrente da linha não significa corrente pela 89BP quando 52L2 está aberto.
                 if bp["closed"] and b2["closed"] and float(self.transf_status.get("current", 0.0)) > 0.0:
                     return False, "89BP em condução com 52L2 fechado: bloqueio de abertura sob corrente."
                 if bp["closed"] and b2["closed"] and not b1["closed"]:
@@ -1828,11 +1826,16 @@ $jsonText = ConvertTo-Json -InputObject $result -Depth 4 -Compress
                 pass
         return "02:42:ac:11:00:02"
 
-    def _build_and_send_goose_frame(self, iface_name, event_id, st_num, sq_num, val_bool, tal_ms=2000):
+    def _build_and_send_goose_frame(
+        self, iface_name, event_id, st_num, sq_num, val_bool, tal_ms=2000,
+        gocb_ref="E230kV_Substation/LLN0$GO$gcb01",
+        dat_set="E230kV_Substation/LLN0$DS_Bay", app_id=0x0001,
+        dst_mac=GOOSE_MULTICAST_MAC, dbpos_value=None
+    ):
         resolved_iface = _resolve_scapy_iface(iface_name)
-        gocb_ref = self._ber_tlv(b'\x80', b"E230kV_Substation/LLN0$GO$gcb01")
+        gocb_ref = self._ber_tlv(b'\x80', gocb_ref.encode('ascii'))
         time_live = self._ber_tlv(b'\x81', int(tal_ms).to_bytes(2, 'big'))
-        dat_set = self._ber_tlv(b'\x82', b"E230kV_Substation/LLN0$DS_Bay")
+        dat_set = self._ber_tlv(b'\x82', dat_set.encode('ascii'))
         go_id = self._ber_tlv(b'\x83', event_id.encode('ascii', errors='ignore')[:64])
 
         now_sec = int(time.time())
@@ -1847,9 +1850,12 @@ $jsonText = ConvertTo-Json -InputObject $result -Depth 4 -Compress
         nds_com = self._ber_tlv(b'\x89', b'\x00')
         num_entries = self._ber_tlv(b'\x8A', b'\x01')
 
-        bool_val_bytes = b'\xff' if val_bool else b'\x00'
-        data_bool = self._ber_tlv(b'\x83', bool_val_bytes)
-        all_data = self._ber_tlv(b'\xAB', data_bool)
+        if dbpos_value is None:
+            value_bytes = b'\xff' if val_bool else b'\x00'
+            data_value = self._ber_tlv(b'\x83', value_bytes)
+        else:
+            data_value = self._ber_tlv(b'\x85', int(dbpos_value).to_bytes(1, 'big'))
+        all_data = self._ber_tlv(b'\xAB', data_value)
 
         pdu_content = (
             gocb_ref + time_live + dat_set + go_id + t_elem +
@@ -1859,12 +1865,54 @@ $jsonText = ConvertTo-Json -InputObject $result -Depth 4 -Compress
         goose_pdu = self._ber_tlv(b'\x61', pdu_content)
 
         pdu_total_len = len(goose_pdu) + 8
-        fixed_header = b'\x00\x01' + pdu_total_len.to_bytes(2, 'big') + b'\x00\x00\x00\x00'
+        fixed_header = int(app_id).to_bytes(2, 'big') + pdu_total_len.to_bytes(2, 'big') + b'\x00\x00\x00\x00'
         payload_completo = fixed_header + goose_pdu
 
         src_mac = self._get_source_mac(resolved_iface)
-        ether_frame = Ether(src=src_mac, dst=GOOSE_MULTICAST_MAC, type=0x88B8) / Raw(load=payload_completo)
+        ether_frame = Ether(src=src_mac, dst=dst_mac, type=0x88B8) / Raw(load=payload_completo)
         sendp(ether_frame, iface=resolved_iface, verbose=False)
+
+    def _publish_switch_goose(self, force_heartbeat=False):
+        if not SCAPY_AVAILABLE:
+            return
+        iface = _clean_text(self._selected_iface_name or self.interface_selecionada.get())
+        if not iface:
+            return
+
+        with self.state_lock:
+            current = {
+                "89BP": bool(self.bay_status["89BP"]["closed"]),
+                "89T1": bool(self.bay_status["89T1"]["closed"]),
+            }
+
+        configs = {
+            "89BP": ("E230kV_Substation/LLN0$GO$gcb89BP", "E230kV_Substation/LLN0$ds89BP", 0x0002, "01:0c:cd:01:00:02"),
+            "89T1": ("E230kV_Substation/LLN0$GO$gcb89T1", "E230kV_Substation/LLN0$ds89T1", 0x0003, "01:0c:cd:01:00:03"),
+        }
+        for bay_id, closed in current.items():
+            with self.goose_lock:
+                state = self.goose_switches[bay_id]
+                changed = closed != state["closed"]
+                if changed:
+                    state["closed"] = closed
+                    state["st_num"] += 1
+                    state["sq_num"] = 0
+                elif force_heartbeat:
+                    state["sq_num"] += 1
+                else:
+                    continue
+                st_num = state["st_num"]
+                sq_num = state["sq_num"]
+
+            gocb_ref, dat_set, app_id, dst_mac = configs[bay_id]
+            try:
+                self._build_and_send_goose_frame(
+                    iface, f"POS_{bay_id}", st_num, sq_num, closed, tal_ms=4000,
+                    gocb_ref=gocb_ref, dat_set=dat_set, app_id=app_id,
+                    dst_mac=dst_mac, dbpos_value=2 if closed else 1
+                )
+            except Exception as exc:
+                self._report_protocol_error(f"GOOSE-{bay_id}", exc)
 
     def enviar_pacote_goose(self, evento, status):
         if not SCAPY_AVAILABLE:
@@ -1895,6 +1943,8 @@ $jsonText = ConvertTo-Json -InputObject $result -Depth 4 -Compress
         except Exception as exc:
             self._report_protocol_error("GOOSE", exc)
 
+        self._publish_switch_goose(force_heartbeat=False)
+
     def _loop_heartbeat_goose(self):
         while self.running:
             time.sleep(2.0)
@@ -1915,6 +1965,8 @@ $jsonText = ConvertTo-Json -InputObject $result -Depth 4 -Compress
                 self._build_and_send_goose_frame(iface_escolhida, ev_atual, st_atual, sq_atual, val_atual)
             except Exception as exc:
                 self._report_protocol_error("GOOSE", exc)
+
+            self._publish_switch_goose(force_heartbeat=True)
 
     # =========================================================================
     # PROTOCOLO IEC 61850 SAMPLED VALUES (9-2LE / ETHERTYPE 0x88BA)
