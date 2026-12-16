@@ -1,0 +1,256 @@
+<?xml version='1.0' encoding='utf-8'?>
+<SCL xmlns="http://www.iec.ch/61850/2003/SCL" version="2007" revision="B" release="4">
+  <Header id="SCADA_230kV_ICD" version="1" revision="1" toolID="SCADA_230kV" />
+  <Communication>
+    <SubNetwork name="StationLAN" type="8-MMS">
+      <ConnectedAP iedName="E230kV_Substation" apName="AP1">
+        <Address>
+          <P type="IP">10.0.0.85</P>
+          <P type="IP-SUBNET">255.255.255.0</P>
+          <P type="MMS-Port">102</P>
+        </Address>
+        <GSE ldInst="Bay_L1_TR1" cbName="gcb01">
+          <Address>
+            <P type="MAC-Address">01-0C-CD-01-00-00</P>
+            <P type="APPID">0001</P>
+            <P type="VLAN-ID">000</P>
+            <P type="VLAN-PRIORITY">4</P>
+          </Address>
+        </GSE>
+        <GSE ldInst="Bay_L1_TR1" cbName="gcb89BP">
+          <Address>
+            <P type="MAC-Address">01-0C-CD-01-00-02</P>
+            <P type="APPID">0002</P>
+            <P type="VLAN-ID">000</P>
+            <P type="VLAN-PRIORITY">4</P>
+          </Address>
+        </GSE>
+        <GSE ldInst="Bay_L1_TR1" cbName="gcb89T1">
+          <Address>
+            <P type="MAC-Address">01-0C-CD-01-00-03</P>
+            <P type="APPID">0003</P>
+            <P type="VLAN-ID">000</P>
+            <P type="VLAN-PRIORITY">4</P>
+          </Address>
+        </GSE>
+      </ConnectedAP>
+    </SubNetwork>
+  </Communication>
+  <IED name="E230kV_Substation" type="SCADA" manufacturer="Projeto SCADA 230kV" configVersion="1">
+    <Services>
+      <GetDirectory max="1" />
+      <GetDataObjectDefinition max="1" />
+      <GetDataSetValue max="1" />
+      <SetDataSetValue max="0" />
+      <DataSetDirectory max="1" maxAttributes="20" />
+      <ReadWrite max="1" />
+      <ConfReportControl max="0" />
+      <GOOSE max="3" />
+      <GSSE max="0" />
+      <FileHandling max="0" />
+      <ReportSettings cbName="Fix" datSet="Fix" optFields="Fix" bufTime="Fix" trgOps="Fix" intgPd="Fix" />
+    </Services>
+    <AccessPoint name="AP1">
+      <Server>
+        <LDevice inst="Bay_L1_TR1">
+          <LN0 lnClass="LLN0" inst="" lnType="LT_LLN0">
+            <DataSet name="dsBay" desc="Dataset dsBay">
+              <FCDA ldInst="Bay_L1_TR1" prefix="" lnClass="XCBR" lnInst="1" doName="Pos" daName="stVal" fc="ST" />
+              <FCDA ldInst="Bay_L1_TR1" prefix="" lnClass="XCBR" lnInst="2" doName="Pos" daName="stVal" fc="ST" />
+              <FCDA ldInst="Bay_L1_TR1" prefix="" lnClass="XSWI" lnInst="1_BP" doName="Pos" daName="stVal" fc="ST" />
+              <FCDA ldInst="Bay_L1_TR1" prefix="" lnClass="XSWI" lnInst="2_T1" doName="Pos" daName="stVal" fc="ST" />
+              <FCDA ldInst="Bay_L1_TR1" prefix="" lnClass="MMXU" lnInst="1" doName="Hz" daName="mag.f" fc="MX" />
+              <FCDA ldInst="Bay_L1_TR1" prefix="" lnClass="MMXU" lnInst="1" doName="V" daName="mag.f" fc="MX" />
+              <FCDA ldInst="Bay_L1_TR1" prefix="" lnClass="MMXU" lnInst="1" doName="A" daName="mag.f" fc="MX" />
+              <FCDA ldInst="Bay_L1_TR1" prefix="" lnClass="PTUF" lnInst="1" doName="Op" daName="general" fc="ST" />
+              <FCDA ldInst="Bay_L1_TR1" prefix="" lnClass="PTOF" lnInst="1" doName="Op" daName="general" fc="ST" />
+            </DataSet>
+            <DataSet name="ds52L2" desc="Dataset ds52L2">
+              <FCDA ldInst="Bay_L1_TR1" prefix="" lnClass="XCBR" lnInst="1" doName="Pos" daName="stVal" fc="ST" />
+              <FCDA ldInst="Bay_L1_TR1" prefix="" lnClass="XCBR" lnInst="2" doName="Pos" daName="stVal" fc="ST" />
+              <FCDA ldInst="Bay_L1_TR1" prefix="" lnClass="XSWI" lnInst="1_BP" doName="Pos" daName="stVal" fc="ST" />
+              <FCDA ldInst="Bay_L1_TR1" prefix="" lnClass="XSWI" lnInst="2_T1" doName="Pos" daName="stVal" fc="ST" />
+              <FCDA ldInst="Bay_L1_TR1" prefix="" lnClass="MMXU" lnInst="1" doName="Hz" daName="mag.f" fc="MX" />
+              <FCDA ldInst="Bay_L1_TR1" prefix="" lnClass="MMXU" lnInst="1" doName="V" daName="mag.f" fc="MX" />
+              <FCDA ldInst="Bay_L1_TR1" prefix="" lnClass="MMXU" lnInst="1" doName="A" daName="mag.f" fc="MX" />
+              <FCDA ldInst="Bay_L1_TR1" prefix="" lnClass="PTUF" lnInst="1" doName="Op" daName="general" fc="ST" />
+              <FCDA ldInst="Bay_L1_TR1" prefix="" lnClass="PTOF" lnInst="1" doName="Op" daName="general" fc="ST" />
+            </DataSet>
+            <DataSet name="ds89BP" desc="Dataset ds89BP">
+              <FCDA ldInst="Bay_L1_TR1" prefix="" lnClass="XSWI" lnInst="1_BP" doName="Pos" daName="stVal" fc="ST" />
+            </DataSet>
+            <DataSet name="ds89T1" desc="Dataset ds89T1">
+              <FCDA ldInst="Bay_L1_TR1" prefix="" lnClass="XSWI" lnInst="2_T1" doName="Pos" daName="stVal" fc="ST" />
+            </DataSet>
+            <DataSet name="dsGse89BP" desc="Dataset dsGse89BP">
+              <FCDA ldInst="Bay_L1_TR1" prefix="" lnClass="XSWI" lnInst="1_BP" doName="Pos" daName="stVal" fc="ST" />
+            </DataSet>
+            <DataSet name="dsGse89T1" desc="Dataset dsGse89T1">
+              <FCDA ldInst="Bay_L1_TR1" prefix="" lnClass="XSWI" lnInst="2_T1" doName="Pos" daName="stVal" fc="ST" />
+            </DataSet>
+            <DataSet name="dsProt" desc="Dataset dsProt">
+              <FCDA ldInst="Bay_L1_TR1" prefix="" lnClass="PTUF" lnInst="1" doName="Op" daName="general" fc="ST" />
+              <FCDA ldInst="Bay_L1_TR1" prefix="" lnClass="PTOF" lnInst="1" doName="Op" daName="general" fc="ST" />
+              <FCDA ldInst="Bay_L1_TR1" prefix="" lnClass="PTOC" lnInst="1" doName="Op" daName="general" fc="ST" />
+              <FCDA ldInst="Bay_L1_TR1" prefix="" lnClass="PDIS" lnInst="1" doName="Op" daName="general" fc="ST" />
+              <FCDA ldInst="Bay_L1_TR1" prefix="" lnClass="PDIF" lnInst="1" doName="Op" daName="general" fc="ST" />
+              <FCDA ldInst="Bay_L1_TR1" prefix="" lnClass="PIOC" lnInst="1" doName="Op" daName="general" fc="ST" />
+              <FCDA ldInst="Bay_L1_TR1" prefix="" lnClass="PTOV" lnInst="1" doName="Op" daName="general" fc="ST" />
+              <FCDA ldInst="Bay_L1_TR1" prefix="" lnClass="RSYN" lnInst="1" doName="Op" daName="general" fc="ST" />
+            </DataSet>
+            <ReportControl name="urcb01" rptID="urcb01" datSet="dsBay" confRev="1" buffered="false" intgPd="60000">
+              <TrgOps dchg="true" qchg="false" dupd="false" period="true" gi="true" />
+              <OptFields seqNum="true" timeStamp="true" reasonCode="true" dataSet="true" dataRef="true" entryID="false" configRef="true" bufOvfl="false" />
+              <RptEnabled max="1" />
+            </ReportControl>
+            <ReportControl name="brcb01" rptID="brcb01" datSet="dsBay" confRev="1" buffered="true" bufTime="50" intgPd="60000">
+              <TrgOps dchg="true" qchg="false" dupd="false" period="true" gi="true" />
+              <OptFields seqNum="true" timeStamp="true" reasonCode="true" dataSet="true" dataRef="true" entryID="true" configRef="true" bufOvfl="true" />
+              <RptEnabled max="1" />
+            </ReportControl>
+            <ReportControl name="urcb02" rptID="urcb02" datSet="ds52L2" confRev="1" buffered="false" intgPd="60000">
+              <TrgOps dchg="true" qchg="false" dupd="false" period="true" gi="true" />
+              <OptFields seqNum="true" timeStamp="true" reasonCode="true" dataSet="true" dataRef="true" entryID="false" configRef="true" bufOvfl="false" />
+              <RptEnabled max="1" />
+            </ReportControl>
+            <ReportControl name="brcb02" rptID="brcb02" datSet="ds52L2" confRev="1" buffered="true" bufTime="50" intgPd="60000">
+              <TrgOps dchg="true" qchg="false" dupd="false" period="true" gi="true" />
+              <OptFields seqNum="true" timeStamp="true" reasonCode="true" dataSet="true" dataRef="true" entryID="true" configRef="true" bufOvfl="true" />
+              <RptEnabled max="1" />
+            </ReportControl>
+            <ReportControl name="urcb03" rptID="urcb03" datSet="ds89BP" confRev="1" buffered="false" intgPd="60000">
+              <TrgOps dchg="true" qchg="false" dupd="false" period="true" gi="true" />
+              <OptFields seqNum="true" timeStamp="true" reasonCode="true" dataSet="true" dataRef="true" entryID="false" configRef="true" bufOvfl="false" />
+              <RptEnabled max="1" />
+            </ReportControl>
+            <ReportControl name="brcb03" rptID="brcb03" datSet="ds89BP" confRev="1" buffered="true" bufTime="50" intgPd="60000">
+              <TrgOps dchg="true" qchg="false" dupd="false" period="true" gi="true" />
+              <OptFields seqNum="true" timeStamp="true" reasonCode="true" dataSet="true" dataRef="true" entryID="true" configRef="true" bufOvfl="true" />
+              <RptEnabled max="1" />
+            </ReportControl>
+            <ReportControl name="urcb04" rptID="urcb04" datSet="ds89T1" confRev="1" buffered="false" intgPd="60000">
+              <TrgOps dchg="true" qchg="false" dupd="false" period="true" gi="true" />
+              <OptFields seqNum="true" timeStamp="true" reasonCode="true" dataSet="true" dataRef="true" entryID="false" configRef="true" bufOvfl="false" />
+              <RptEnabled max="1" />
+            </ReportControl>
+            <ReportControl name="brcb04" rptID="brcb04" datSet="ds89T1" confRev="1" buffered="true" bufTime="50" intgPd="60000">
+              <TrgOps dchg="true" qchg="false" dupd="false" period="true" gi="true" />
+              <OptFields seqNum="true" timeStamp="true" reasonCode="true" dataSet="true" dataRef="true" entryID="true" configRef="true" bufOvfl="true" />
+              <RptEnabled max="1" />
+            </ReportControl>
+            <ReportControl name="urcb05" rptID="urcb05" datSet="dsProt" confRev="1" buffered="false" intgPd="60000">
+              <TrgOps dchg="true" qchg="false" dupd="false" period="true" gi="true" />
+              <OptFields seqNum="true" timeStamp="true" reasonCode="true" dataSet="true" dataRef="true" entryID="false" configRef="true" bufOvfl="false" />
+              <RptEnabled max="1" />
+            </ReportControl>
+            <ReportControl name="brcb05" rptID="brcb05" datSet="dsProt" confRev="1" buffered="true" bufTime="50" intgPd="60000">
+              <TrgOps dchg="true" qchg="false" dupd="false" period="true" gi="true" />
+              <OptFields seqNum="true" timeStamp="true" reasonCode="true" dataSet="true" dataRef="true" entryID="true" configRef="true" bufOvfl="true" />
+              <RptEnabled max="1" />
+            </ReportControl>
+            <GSEControl name="gcb01" datSet="dsBay" appID="0001" confRev="1" type="GOOSE" />
+            <GSEControl name="gcb89BP" datSet="dsGse89BP" appID="0002" confRev="1" type="GOOSE" />
+            <GSEControl name="gcb89T1" datSet="dsGse89T1" appID="0003" confRev="1" type="GOOSE" />
+          </LN0>
+          <LN prefix="" lnClass="XCBR" inst="1" lnType="LT_XCBR" />
+          <LN prefix="" lnClass="XCBR" inst="2" lnType="LT_XCBR" />
+          <LN prefix="" lnClass="XSWI" inst="1_BP" lnType="LT_XSWI" />
+          <LN prefix="" lnClass="XSWI" inst="2_T1" lnType="LT_XSWI" />
+          <LN prefix="" lnClass="MMXU" inst="1" lnType="LT_MMXU" />
+          <LN prefix="" lnClass="PTUF" inst="1" lnType="LT_PTUF" />
+          <LN prefix="" lnClass="PTOF" inst="1" lnType="LT_PTOF" />
+          <LN prefix="" lnClass="PTOC" inst="1" lnType="LT_PTOC" />
+          <LN prefix="" lnClass="PDIS" inst="1" lnType="LT_PDIS" />
+          <LN prefix="" lnClass="PDIF" inst="1" lnType="LT_PDIF" />
+          <LN prefix="" lnClass="PIOC" inst="1" lnType="LT_PIOC" />
+          <LN prefix="" lnClass="PTOV" inst="1" lnType="LT_PTOV" />
+          <LN prefix="" lnClass="RSYN" inst="1" lnType="LT_RSYN" />
+        </LDevice>
+      </Server>
+    </AccessPoint>
+  </IED>
+  <DataTypeTemplates>
+    <LNodeType id="LT_LLN0" lnClass="LLN0" />
+    <LNodeType id="LT_XCBR" lnClass="XCBR">
+      <DO name="Pos" type="DOT_DPC" />
+    </LNodeType>
+    <LNodeType id="LT_XSWI" lnClass="XSWI">
+      <DO name="Pos" type="DOT_DPC" />
+    </LNodeType>
+    <LNodeType id="LT_MMXU" lnClass="MMXU">
+      <DO name="Hz" type="DOT_MV" />
+      <DO name="V" type="DOT_MV" />
+      <DO name="A" type="DOT_MV" />
+    </LNodeType>
+    <LNodeType id="LT_PTUF" lnClass="PTUF">
+      <DO name="Op" type="DOT_SPS" />
+    </LNodeType>
+    <LNodeType id="LT_PTOF" lnClass="PTOF">
+      <DO name="Op" type="DOT_SPS" />
+    </LNodeType>
+    <LNodeType id="LT_PTOC" lnClass="PTOC">
+      <DO name="Op" type="DOT_SPS" />
+    </LNodeType>
+    <LNodeType id="LT_PDIS" lnClass="PDIS">
+      <DO name="Op" type="DOT_SPS" />
+    </LNodeType>
+    <LNodeType id="LT_PDIF" lnClass="PDIF">
+      <DO name="Op" type="DOT_SPS" />
+    </LNodeType>
+    <LNodeType id="LT_PIOC" lnClass="PIOC">
+      <DO name="Op" type="DOT_SPS" />
+    </LNodeType>
+    <LNodeType id="LT_PTOV" lnClass="PTOV">
+      <DO name="Op" type="DOT_SPS" />
+    </LNodeType>
+    <LNodeType id="LT_RSYN" lnClass="RSYN">
+      <DO name="Op" type="DOT_SPS" />
+    </LNodeType>
+    <DOType id="DOT_DPC" cdc="DPC">
+      <DA name="stVal" bType="Dbpos" fc="ST" dchg="true" />
+      <DA name="q" bType="Quality" fc="ST" />
+      <DA name="t" bType="Timestamp" fc="ST" />
+      <DA name="ctlModel" bType="Enum" type="ET_CtlModel" fc="CF" />
+      <SDO name="Oper" type="DOT_Oper" />
+    </DOType>
+    <DOType id="DOT_Oper" cdc="SPC">
+      <DA name="ctlVal" bType="Dbpos" fc="CO" />
+      <SDO name="origin" type="DOT_Origin" />
+      <DA name="ctlNum" bType="INT8U" fc="CO" />
+      <DA name="T" bType="Timestamp" fc="CO" />
+      <DA name="Test" bType="BOOLEAN" fc="CO" />
+      <DA name="Check" bType="Check" fc="CO" />
+    </DOType>
+    <DOType id="DOT_Origin" cdc="ORG">
+      <DA name="orCat" bType="Enum" type="ET_Origin" fc="CO" />
+      <DA name="orIdent" bType="Octet64" fc="CO" />
+    </DOType>
+    <DOType id="DOT_MV" cdc="MV">
+      <SDO name="mag" type="DOT_AnalogueValue" />
+    </DOType>
+    <DOType id="DOT_AnalogueValue" cdc="ASG">
+      <DA name="f" bType="FLOAT32" fc="MX" />
+    </DOType>
+    <DOType id="DOT_SPS" cdc="SPS">
+      <DA name="general" bType="BOOLEAN" fc="ST" dchg="true" />
+    </DOType>
+    <EnumType id="ET_CtlModel">
+      <EnumVal ord="0">status-only</EnumVal>
+      <EnumVal ord="1">direct-with-normal-security</EnumVal>
+      <EnumVal ord="2">sbo-with-normal-security</EnumVal>
+      <EnumVal ord="3">direct-with-enhanced-security</EnumVal>
+      <EnumVal ord="4">sbo-with-enhanced-security</EnumVal>
+    </EnumType>
+    <EnumType id="ET_Origin">
+      <EnumVal ord="0">not-supported</EnumVal>
+      <EnumVal ord="1">bay-control</EnumVal>
+      <EnumVal ord="2">station-control</EnumVal>
+      <EnumVal ord="3">remote-control</EnumVal>
+      <EnumVal ord="4">automatic-bay</EnumVal>
+      <EnumVal ord="5">automatic-station</EnumVal>
+      <EnumVal ord="6">automatic-remote</EnumVal>
+      <EnumVal ord="7">maintenance</EnumVal>
+      <EnumVal ord="8">process</EnumVal>
+    </EnumType>
+  </DataTypeTemplates>
+</SCL>
