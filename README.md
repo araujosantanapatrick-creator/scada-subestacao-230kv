@@ -1,4 +1,4 @@
-﻿# ⚡ Supervisório para Simulação SCADA 230kV (Diário de um Comissionador - Ep. 18)
+# ⚡ Supervisório para Simulação SCADA 230kV
 
 [![Download v2.0.0](https://img.shields.io/badge/Download-v2.0.0_(3_partes_.rar)-2ea44f?style=for-the-badge&logo=github)](https://github.com/araujosantanapatrick-creator/scada-subestacao-230kv/releases/tag/v2.0.0)
 
