@@ -1,12 +1,12 @@
-\# SCADA de Subestação 230 kV — Plataforma Experimental IEC 61850
+# SCADA de Subestação 230 kV — Plataforma Experimental IEC 61850
 
 
 
-\[!\[Download do Instalador](https://img.shields.io/badge/DOWNLOAD-DO\_INSTALADOR-blue?style=for-the-badge\&logo=github)](https://github.com/araujosantanapatrick-creator/scada-subestacao-230kv/releases)
+[![DOWNLOAD DO INSTALADOR](https://img.shields.io/badge/DOWNLOAD-DO%20INSTALADOR-0A66C2?style=for-the-badge&logo=github&logoColor=white)](https://github.com/araujosantanapatrick-creator/scada-subestacao-230kv/releases)
 
 
 
-\*\*Plataforma experimental de supervisão, automação e comunicação para uma subestação de 230 kV, com implementação e integração de recursos baseados no padrão IEC 61850.\*\*
+**Plataforma experimental de supervisão, automação e comunicação para uma subestação de 230 kV, com implementação e integração de recursos baseados no padrão IEC 61850.**
 
 
 
@@ -14,15 +14,15 @@ O projeto reúne uma interface supervisória desenvolvida em Python, um servidor
 
 
 
-> \*\*Aviso:\*\* este projeto possui finalidade exclusivamente educacional, experimental e de desenvolvimento. Não é um sistema certificado para operação de subestações reais e não deve ser utilizado para comandar, controlar ou proteger instalações elétricas em serviço.
+> **Aviso:** este projeto possui finalidade exclusivamente educacional, experimental e de desenvolvimento. Não é um sistema certificado para operação de subestações reais e não deve ser utilizado para comandar, controlar ou proteger instalações elétricas em serviço.
 
 
 
-\---
+---
 
 
 
-\## 1. Visão geral
+## 🧭 1. Visão geral
 
 
 
@@ -34,29 +34,29 @@ A aplicação integra:
 
 
 
-\- Interface gráfica de supervisão e diagrama unifilar.
+- Interface gráfica de supervisão e diagrama unifilar.
 
-\- Representação de estados de equipamentos de manobra.
+- Representação de estados de equipamentos de manobra.
 
-\- Visualização de grandezas elétricas.
+- Visualização de grandezas elétricas.
 
-\- Comunicação MMS baseada em IEC 61850.
+- Comunicação MMS baseada em IEC 61850.
 
-\- Publicação e recepção experimental de mensagens GOOSE.
+- Publicação e recepção experimental de mensagens GOOSE.
 
-\- Recursos experimentais relacionados a Sampled Values (SV).
+- Recursos experimentais relacionados a Sampled Values (SV).
 
-\- Modelo de dados com nós lógicos IEC 61850.
+- Modelo de dados com nós lógicos IEC 61850.
 
-\- Exportação de arquivos SCL.
+- Exportação de arquivos SCL.
 
-\- Simulação de comandos, intertravamentos e condições operacionais.
+- Simulação de comandos, intertravamentos e condições operacionais.
 
-\- Integração com ferramentas externas de análise e testes.
+- Integração com ferramentas externas de análise e testes.
 
 
 
-\## 2. Arquitetura do sistema
+## 🏗️ 2. Arquitetura do sistema
 
 
 
@@ -64,7 +64,7 @@ A solução utiliza componentes desenvolvidos em linguagens distintas, integrado
 
 
 
-\### 2.1. Supervisório — Python
+### 2.1. Supervisório — Python
 
 
 
@@ -76,29 +76,29 @@ Principais recursos:
 
 
 
-\- Diagrama unifilar da subestação.
+- Diagrama unifilar da subestação.
 
-\- Representação dos equipamentos e respectivos estados.
+- Representação dos equipamentos e respectivos estados.
 
-\- Apresentação de grandezas elétricas.
+- Apresentação de grandezas elétricas.
 
-\- Painel de alarmes e reconhecimento.
+- Painel de alarmes e reconhecimento.
 
-\- Registro de eventos e sequência de eventos (SOE).
+- Registro de eventos e sequência de eventos (SOE).
 
-\- Gráficos de tendências.
+- Gráficos de tendências.
 
-\- Interface para comandos de equipamentos.
+- Interface para comandos de equipamentos.
 
-\- Seleção de adaptadores de rede.
+- Seleção de adaptadores de rede.
 
-\- Configuração do endereço IP utilizado pelo serviço MMS.
+- Configuração do endereço IP utilizado pelo serviço MMS.
 
-\- Integração com os módulos de comunicação.
+- Integração com os módulos de comunicação.
 
 
 
-\### 2.2. Servidor MMS — C / libiec61850
+### 2.2. Servidor MMS — C / libiec61850
 
 
 
@@ -114,19 +114,19 @@ Recursos implementados e testados:
 
 
 
-\- Modelo de dados da subestação.
+- Modelo de dados da subestação.
 
-\- Exposição de objetos IEC 61850.
+- Exposição de objetos IEC 61850.
 
-\- Comunicação MMS com clientes externos.
+- Comunicação MMS com clientes externos.
 
-\- Operação de objetos de controle.
+- Operação de objetos de controle.
 
-\- Supervisão de estados.
+- Supervisão de estados.
 
-\- Estrutura de Reports, incluindo URCB e BRCB.
+- Estrutura de Reports, incluindo URCB e BRCB.
 
-\- Integração com o OMICRON IEDScout para testes de comunicação e operação.
+- Integração com o OMICRON IEDScout para testes de comunicação e operação.
 
 
 
@@ -134,7 +134,7 @@ A comunicação entre o servidor C e o supervisório Python utiliza uma interfac
 
 
 
-\### 2.3. GOOSE Subscriber — C#
+### 2.3. GOOSE Subscriber — C#
 
 
 
@@ -146,19 +146,19 @@ Entre seus recursos estão:
 
 
 
-\- Seleção de interfaces de rede.
+- Seleção de interfaces de rede.
 
-\- Recepção de mensagens GOOSE.
+- Recepção de mensagens GOOSE.
 
-\- Identificação de parâmetros de comunicação.
+- Identificação de parâmetros de comunicação.
 
-\- Acompanhamento de StNum e SqNum.
+- Acompanhamento de StNum e SqNum.
 
-\- Registro de mensagens recebidas.
+- Registro de mensagens recebidas.
 
-\- Apoio à análise do tráfego GOOSE.
+- Apoio à análise do tráfego GOOSE.
 
-\- Integração com ferramentas de captura de pacotes.
+- Integração com ferramentas de captura de pacotes.
 
 
 
@@ -166,7 +166,7 @@ A validação experimental inclui a utilização do IEDScout Simulator e de arqu
 
 
 
-\### 2.4. Integração entre os componentes
+### 2.4. Integração entre os componentes
 
 
 
@@ -178,29 +178,29 @@ Essa organização permite estudar a interação entre diferentes componentes de
 
 
 
-\## 3. Funcionalidades
+## ⚙️ 3. Funcionalidades
 
 
 
-\### 3.1. Supervisão e diagrama unifilar
+### 3.1. Supervisão e diagrama unifilar
 
 
 
-\- Representação gráfica de uma subestação de 230 kV.
+- Representação gráfica de uma subestação de 230 kV.
 
-\- Visualização de estados de disjuntores e seccionadoras.
+- Visualização de estados de disjuntores e seccionadoras.
 
-\- Indicação de condições operacionais.
+- Indicação de condições operacionais.
 
-\- Apresentação de grandezas elétricas.
+- Apresentação de grandezas elétricas.
 
-\- Supervisão de barramentos e equipamentos.
+- Supervisão de barramentos e equipamentos.
 
-\- Interface para comandos e intertravamentos.
+- Interface para comandos e intertravamentos.
 
 
 
-\### 3.2. Grandezas elétricas
+### 3.2. Grandezas elétricas
 
 
 
@@ -208,13 +208,13 @@ O projeto contempla a representação de grandezas elétricas associadas ao mode
 
 
 
-\- Tensão.
+- Tensão.
 
-\- Corrente.
+- Corrente.
 
-\- Frequência.
+- Frequência.
 
-\- Outras informações disponibilizadas pelos objetos de medição do modelo experimental.
+- Outras informações disponibilizadas pelos objetos de medição do modelo experimental.
 
 
 
@@ -222,7 +222,7 @@ A estrutura inclui o nó lógico MMXU1 para representação de informações de 
 
 
 
-\### 3.3. Comunicação MMS
+### 3.3. Comunicação MMS
 
 
 
@@ -234,21 +234,21 @@ Foram realizados testes com o OMICRON IEDScout, incluindo:
 
 
 
-\- Acesso ao modelo de dados.
+- Acesso ao modelo de dados.
 
-\- Navegação pelos nós lógicos.
+- Navegação pelos nós lógicos.
 
-\- Leitura de informações.
+- Leitura de informações.
 
-\- Operação de objetos de controle.
+- Operação de objetos de controle.
 
-\- Recepção de mensagens de Reports.
+- Recepção de mensagens de Reports.
 
-\- Verificação de estados após operações.
+- Verificação de estados após operações.
 
 
 
-\### 3.4. Comunicação GOOSE
+### 3.4. Comunicação GOOSE
 
 
 
@@ -260,17 +260,17 @@ São explorados:
 
 
 
-\- Comunicação multicast em Ethernet.
+- Comunicação multicast em Ethernet.
 
-\- Identificação de mensagens GOOSE.
+- Identificação de mensagens GOOSE.
 
-\- Parâmetros StNum e SqNum.
+- Parâmetros StNum e SqNum.
 
-\- Seleção da interface de rede.
+- Seleção da interface de rede.
 
-\- Monitoramento de mensagens recebidas.
+- Monitoramento de mensagens recebidas.
 
-\- Análise de tráfego com Wireshark.
+- Análise de tráfego com Wireshark.
 
 
 
@@ -278,7 +278,7 @@ A validação inclui a utilização do IEDScout Simulator como fonte de mensagen
 
 
 
-\### 3.5. Sampled Values (SV)
+### 3.5. Sampled Values (SV)
 
 
 
@@ -290,7 +290,7 @@ A presença desse módulo não representa uma implementação certificada de uma
 
 
 
-\### 3.6. Intertravamentos e lógica CILO
+### 3.6. Intertravamentos e lógica CILO
 
 
 
@@ -302,11 +302,11 @@ Uma das condições implementadas envolve o seccionador de transferência 89P:
 
 
 
-\- O fechamento de 89P é permitido somente quando o disjuntor 52L1 está aberto e o barramento de transferência está desenergizado.
+- O fechamento de 89P é permitido somente quando o disjuntor 52L1 está aberto e o barramento de transferência está desenergizado.
 
-\- Se 52L1 estiver fechado, o fechamento de 89P deve ser bloqueado.
+- Se 52L1 estiver fechado, o fechamento de 89P deve ser bloqueado.
 
-\- A abertura dos equipamentos de manobra permanece permitida independentemente dessas condições, considerando a lógica de atuação em situação de trip.
+- A abertura dos equipamentos de manobra permanece permitida independentemente dessas condições, considerando a lógica de atuação em situação de trip.
 
 
 
@@ -314,7 +314,7 @@ A finalidade é representar condições de segurança operacional e demonstrar a
 
 
 
-\### 3.7. Proteções ANSI
+### 3.7. Proteções ANSI
 
 
 
@@ -326,7 +326,7 @@ Esses recursos têm finalidade de simulação e visualização, não substituind
 
 
 
-\### 3.8. Alarmes, SOE e tendências
+### 3.8. Alarmes, SOE e tendências
 
 
 
@@ -334,21 +334,21 @@ A plataforma reúne recursos de acompanhamento operacional:
 
 
 
-\- Painel de alarmes.
+- Painel de alarmes.
 
-\- Reconhecimento de alarmes.
+- Reconhecimento de alarmes.
 
-\- Registro de eventos.
+- Registro de eventos.
 
-\- Logger SOE.
+- Logger SOE.
 
-\- Gráficos de tendências multivariáveis.
+- Gráficos de tendências multivariáveis.
 
-\- Visualização de informações de supervisão.
+- Visualização de informações de supervisão.
 
 
 
-\## 4. Modelo de dados IEC 61850
+## 🔌 4. Modelo de dados IEC 61850
 
 
 
@@ -364,9 +364,9 @@ Entre os elementos utilizados estão:
 
 |---|---|
 
-| E230kV\_Substation | Identificação do modelo da subestação |
+| E230kV_Substation | Identificação do modelo da subestação |
 
-| Bay\_L1\_TR1 | Organização dos elementos do bay |
+| Bay_L1_TR1 | Organização dos elementos do bay |
 
 | LLN0 | Nó lógico de supervisão do dispositivo lógico |
 
@@ -382,7 +382,7 @@ O modelo é disponibilizado pelo servidor MMS e pode ser explorado por clientes 
 
 
 
-\## 5. Exportação SCL
+## 📄 5. Exportação SCL
 
 
 
@@ -398,7 +398,7 @@ O arquivo exportado também é utilizado como base para configurar testes de com
 
 
 
-\## 6. Tecnologias e ferramentas utilizadas
+## 🧰 6. Tecnologias e ferramentas utilizadas
 
 
 
@@ -430,7 +430,7 @@ O arquivo exportado também é utilizado como base para configurar testes de com
 
 
 
-\## 7. Estrutura do projeto
+## 📁 7. Estrutura do projeto
 
 
 
@@ -440,19 +440,19 @@ SCADA-230kV-IEC61850/
 
 │
 
-├── scada\_subestacao\_230kv.py
+├── scada_subestacao_230kv.py
 
-├── iec61850\_mms\_server.c
+├── iec61850_mms_server.c
 
-├── iec61850\_mms\_server.exe
+├── iec61850_mms_server.exe
 
 ├── libiec61850.dll
 
-├── goose\_subscriber\_bridge.py
+├── goose_subscriber_bridge.py
 
-├── scl\_export.py
+├── scl_export.py
 
-├── gerar\_SCADA\_230kV.ps1
+├── gerar_SCADA_230kV.ps1
 
 │
 
@@ -464,9 +464,9 @@ SCADA-230kV-IEC61850/
 
 ├── dist/
 
-│   ├── SCADA\_230kV.exe
+│   ├── SCADA_230kV.exe
 
-│   └── goose\_subscriber\_config.json
+│   └── goose_subscriber_config.json
 
 │
 
@@ -498,7 +498,7 @@ SCADA-230kV-IEC61850/
 
 
 
-\## 8. Requisitos do ambiente de desenvolvimento
+## 💻 8. Requisitos do ambiente de desenvolvimento
 
 
 
@@ -506,29 +506,29 @@ O ambiente utilizado para desenvolvimento e compilação contempla:
 
 
 
-\- Windows.
+- Windows.
 
-\- Python.
+- Python.
 
-\- PyInstaller.
+- PyInstaller.
 
-\- .NET SDK.
+- .NET SDK.
 
-\- MSYS2 com ambiente UCRT64.
+- MSYS2 com ambiente UCRT64.
 
-\- Biblioteca libiec61850.
+- Biblioteca libiec61850.
 
-\- Wireshark com TShark.
+- Wireshark com TShark.
 
-\- Projeto GOOSE Subscriber em C#.
-
-
-
-O script `gerar\_SCADA\_230kV.ps1` automatiza etapas de compilação e empacotamento dos componentes.
+- Projeto GOOSE Subscriber em C#.
 
 
 
-\*\*Observação sobre dependências externas:\*\* a configuração atual do script utiliza o projeto GOOSE Subscriber localizado em `C:\\GOOSE\_Subscriber\\GOOSE\_Subscriber\\GOOSE\_Subscriber.csproj`. Esse caminho deverá ser adaptado para reproduzir o processo de compilação em outros computadores.
+O script `gerar_SCADA_230kV.ps1` automatiza etapas de compilação e empacotamento dos componentes.
+
+
+
+**Observação sobre dependências externas:** a configuração atual do script utiliza o projeto GOOSE Subscriber localizado em `C:\\GOOSE_Subscriber\\GOOSE_Subscriber\\GOOSE_Subscriber.csproj`. Esse caminho deverá ser adaptado para reproduzir o processo de compilação em outros computadores.
 
 
 
@@ -536,7 +536,7 @@ As dependências e os caminhos específicos do ambiente de desenvolvimento devem
 
 
 
-\## 9. Capturas de tela do projeto
+## 🖼️ 9. Capturas de tela do projeto
 
 
 
@@ -544,187 +544,187 @@ As imagens a seguir documentam a interface supervisória, os recursos de comunic
 
 
 
-\### 9.1. Interface e supervisão
+### 9.1. Interface e supervisão
 
 
 
-\*\*01 — Tela principal e diagrama unifilar\*\*
+**01 — Tela principal e diagrama unifilar**
 
 
 
-!\[Tela principal do SCADA](assets/01-scada-tela-principal.png)
+![Tela principal do SCADA](assets/01-scada-tela-principal.png)
 
 
 
-\*\*02 — Seleção do adaptador de rede\*\*
+**02 — Seleção do adaptador de rede**
 
 
 
-!\[Seleção de placa de rede](assets/02-selecao-placa-rede.png)
+![Seleção de placa de rede](assets/02-selecao-placa-rede.png)
 
 
 
-\*\*03 — Comunicação MMS com o disjuntor 52L1\*\*
+**03 — Comunicação MMS com o disjuntor 52L1**
 
 
 
-!\[Comunicação MMS](assets/03-comunicacao-mms.png)
+![Comunicação MMS](assets/03-comunicacao-mms.png)
 
 
 
-\*\*04 — Reports MMS: URCB e BRCB\*\*
+**04 — Reports MMS: URCB e BRCB**
 
 
 
-!\[Reports MMS](assets/04-reports-mms.png)
+![Reports MMS](assets/04-reports-mms.png)
 
 
 
-\*\*05 — Indicação de comunicação GOOSE no supervisório\*\*
+**05 — Indicação de comunicação GOOSE no supervisório**
 
 
 
-!\[Comunicação GOOSE](assets/05-comunicacao-goose.png)
+![Comunicação GOOSE](assets/05-comunicacao-goose.png)
 
 
 
-\*\*06 — Recursos de exportação SCL, SV e MMS\*\*
+**06 — Recursos de exportação SCL, SV e MMS**
 
 
 
-!\[Exportação SCL SV MMS](assets/06-exportacao-scl-sv-mms.png)
+![Exportação SCL SV MMS](assets/06-exportacao-scl-sv-mms.png)
 
 
 
-\*\*07 — Exportação do arquivo SCL\*\*
+**07 — Exportação do arquivo SCL**
 
 
 
-!\[Exportação SCL](assets/07-exportacao-scl.png)
+![Exportação SCL](assets/07-exportacao-scl.png)
 
 
 
-\### 9.2. Modelo IEC 61850 e grandezas elétricas
+### 9.2. Modelo IEC 61850 e grandezas elétricas
 
 
 
-\*\*08 — Modelo de dados IEC 61850 no IEDScout\*\*
+**08 — Modelo de dados IEC 61850 no IEDScout**
 
 
 
-!\[Modelo IEC 61850](assets/08-modelo-iec61850.png)
+![Modelo IEC 61850](assets/08-modelo-iec61850.png)
 
 
 
-\*\*09 — Grandezas elétricas\*\*
+**09 — Grandezas elétricas**
 
 
 
-!\[Grandezas elétricas](assets/09-grandezas-eletricas.png)
+![Grandezas elétricas](assets/09-grandezas-eletricas.png)
 
 
 
-\*\*10 — Barramento principal desenergizado\*\*
+**10 — Barramento principal desenergizado**
 
 
 
-!\[Barramento principal desenergizado](assets/10-barra-principal-desenergizada.png)
+![Barramento principal desenergizado](assets/10-barra-principal-desenergizada.png)
 
 
 
-\*\*11 — Telecomando e intertravamentos Inter-Bays\*\*
+**11 — Telecomando e intertravamentos Inter-Bays**
 
 
 
-!\[Telecomando Inter-Bays](assets/11-telecomando-inter-bays.png)
+![Telecomando Inter-Bays](assets/11-telecomando-inter-bays.png)
 
 
 
-\*\*12 — Funções de proteção ANSI\*\*
+**12 — Funções de proteção ANSI**
 
 
 
-!\[Proteções ANSI](assets/12-protecoes-ansi.png)
+![Proteções ANSI](assets/12-protecoes-ansi.png)
 
 
 
-\*\*13 — Painel de alarmes e reconhecimento\*\*
+**13 — Painel de alarmes e reconhecimento**
 
 
 
-!\[Painel de alarmes](assets/13-painel-alarmes-reconhecimento.png)
+![Painel de alarmes](assets/13-painel-alarmes-reconhecimento.png)
 
 
 
-\*\*14 — Gráfico de tendência multivariável\*\*
+**14 — Gráfico de tendência multivariável**
 
 
 
-!\[Gráfico de tendência](assets/14-grafico-tendencia-multivariavel.png)
+![Gráfico de tendência](assets/14-grafico-tendencia-multivariavel.png)
 
 
 
-\*\*15 — Nós IEC 61850\*\*
+**15 — Nós IEC 61850**
 
 
 
-!\[Nós IEC 61850](assets/15-nos-iec61850.png)
+![Nós IEC 61850](assets/15-nos-iec61850.png)
 
 
 
-\*\*16 — Logger SOE\*\*
+**16 — Logger SOE**
 
 
 
-!\[Logger SOE](assets/16-logger-soe.png)
+![Logger SOE](assets/16-logger-soe.png)
 
 
 
-\### 9.3. Comunicação GOOSE e análise de tráfego
+### 9.3. Comunicação GOOSE e análise de tráfego
 
 
 
-\*\*17 — GOOSE Subscriber\*\*
+**17 — GOOSE Subscriber**
 
 
 
-!\[GOOSE Subscriber](assets/17-goose-subscriber.png)
+![GOOSE Subscriber](assets/17-goose-subscriber.png)
 
 
 
-\*\*18 — Seleção de interfaces de rede do GOOSE Subscriber\*\*
+**18 — Seleção de interfaces de rede do GOOSE Subscriber**
 
 
 
-!\[Seleção de placas GOOSE Subscriber](assets/18-selecao-placas-goose-subscriber.png)
+![Seleção de placas GOOSE Subscriber](assets/18-selecao-placas-goose-subscriber.png)
 
 
 
-\*\*19 — IEDScout Simulator transmitindo GOOSE com SCL exportado\*\*
+**19 — IEDScout Simulator transmitindo GOOSE com SCL exportado**
 
 
 
-!\[IEDScout Simulator GOOSE](assets/19-iedscout-simulator-goose-scl.png)
+![IEDScout Simulator GOOSE](assets/19-iedscout-simulator-goose-scl.png)
 
 
 
-\*\*20 — Tráfego GOOSE no log do assinante\*\*
+**20 — Tráfego GOOSE no log do assinante**
 
 
 
-!\[Tráfego GOOSE no log](assets/20-trafego-goose-log-assinante.png)
+![Tráfego GOOSE no log](assets/20-trafego-goose-log-assinante.png)
 
 
 
-\*\*21 — Análise do tráfego GOOSE no Wireshark\*\*
+**21 — Análise do tráfego GOOSE no Wireshark**
 
 
 
-!\[Wireshark GOOSE](assets/21-wireshark-goose-scl-exportado.png)
+![Wireshark GOOSE](assets/21-wireshark-goose-scl-exportado.png)
 
 
 
-\## 10. Limitações e escopo experimental
+## ⚠️ 10. Limitações e escopo experimental
 
 
 
@@ -736,23 +736,23 @@ Alguns pontos importantes:
 
 
 
-\- Não possui certificação para operação em instalações elétricas reais.
+- Não possui certificação para operação em instalações elétricas reais.
 
-\- Não substitui sistemas SCADA industriais, IEDs ou relés de proteção.
+- Não substitui sistemas SCADA industriais, IEDs ou relés de proteção.
 
-\- Os comandos e intertravamentos representam uma lógica experimental.
+- Os comandos e intertravamentos representam uma lógica experimental.
 
-\- A comunicação MMS foi testada com clientes externos, incluindo operações e Reports no IEDScout.
+- A comunicação MMS foi testada com clientes externos, incluindo operações e Reports no IEDScout.
 
-\- Os testes GOOSE demonstram recepção e análise de mensagens em ambiente experimental.
+- Os testes GOOSE demonstram recepção e análise de mensagens em ambiente experimental.
 
-\- Os recursos de SV devem ser considerados experimentais, não equivalentes a uma cadeia de proteção baseada em Sampled Values validada.
+- Os recursos de SV devem ser considerados experimentais, não equivalentes a uma cadeia de proteção baseada em Sampled Values validada.
 
-\- O funcionamento em outra infraestrutura depende da configuração de interfaces de rede, dependências e caminhos de compilação.
+- O funcionamento em outra infraestrutura depende da configuração de interfaces de rede, dependências e caminhos de compilação.
 
 
 
-\## 11. Documentação complementar
+## 📚 11. Documentação complementar
 
 
 
@@ -764,11 +764,11 @@ A pasta `captures/` reúne orientações e informações relacionadas às captur
 
 
 
-\## 12. Licença
+## ⚖️ 12. Licença
 
 
 
-Este projeto está disponibilizado sob a licença \*\*GNU General Public License v3.0 (GPL-3.0)\*\*.
+Este projeto está disponibilizado sob a licença **GNU General Public License v3.0 (GPL-3.0)**.
 
 
 
@@ -776,7 +776,7 @@ Consulte o arquivo `LICENSE` incluído no repositório para conhecer os termos c
 
 
 
-\## 13. Objetivo do projeto
+## 🎯 13. Objetivo do projeto
 
 
 
@@ -792,8 +792,8 @@ A plataforma também serve como laboratório para estudos de comunicação MMS, 
 
 
 
-\---
+---
 
 
 
-\*\*Projeto experimental independente — SCADA de Subestação 230 kV / IEC 61850.\*\*
+**Projeto experimental independente — SCADA de Subestação 230 kV / IEC 61850.**
