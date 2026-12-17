@@ -1,4 +1,4 @@
-# SCADA de Subestação 230 kV — Plataforma Experimental IEC 61850
+# Supervisório para Simulação de Subestação 230 kV — Plataforma Experimental IEC 61850
 
 
 
