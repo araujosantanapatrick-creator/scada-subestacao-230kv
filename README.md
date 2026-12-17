@@ -796,4 +796,4 @@ A plataforma também serve como laboratório para estudos de comunicação MMS, 
 
 
 
-**Projeto experimental independente — SCADA de Subestação 230 kV / IEC 61850.**
+**Projeto experimental independente — Supervisório para Simulação de Subestação 230 kV / IEC 61850.**
