@@ -1,13 +1,11 @@
 ﻿__pycache__/
 *.pyc
+
 build/
 build_py/
-dist/
+build_pyinstaller/
 *.spec
 
-*.exe
-*.dll
-libiec61850/
+dist/
 
 *.iso
-build_pyinstaller/

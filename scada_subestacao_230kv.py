@@ -16,14 +16,37 @@ import os
 import queue
 import random
 import socket
+import struct
 import subprocess
 import sys
 import threading
 import time
 import tkinter as tk
 from datetime import datetime
+from tkinter import filedialog
 
 import customtkinter as ctk
+
+try:
+    from goose_subscriber_bridge import (
+        GooseSubscriberModule,
+        resolve_goose_subscriber_exe_path,
+    )
+    GOOSE_SUBSCRIBER_IMPORT_ERROR = ""
+except Exception as _goose_import_exc:
+    GooseSubscriberModule = None
+    resolve_goose_subscriber_exe_path = None
+    GOOSE_SUBSCRIBER_IMPORT_ERROR = f"{type(_goose_import_exc).__name__}: {_goose_import_exc}"
+
+try:
+    from scl_export import export_scl_icd
+    SCL_EXPORT_AVAILABLE = True
+    SCL_EXPORT_IMPORT_ERROR = ""
+except Exception as _scl_exc:
+    export_scl_icd = None
+    SCL_EXPORT_AVAILABLE = False
+    SCL_EXPORT_IMPORT_ERROR = f"{type(_scl_exc).__name__}: {_scl_exc}"
+
 import matplotlib.pyplot as plt
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
 
@@ -65,30 +88,40 @@ def _clean_text(val) -> str:
     return str(val or "").replace("\ufffd", "").strip()
 
 
-def _iter_scapy_ifaces():
+def _iter_scapy_iface_records():
+    """Enumera interfaces Scapy/Npcap preservando o identificador NPF e metadados."""
     if not SCAPY_AVAILABLE:
         return []
-    entries = []
+    records = []
     seen = set()
     try:
         if conf is not None and getattr(conf, "ifaces", None):
             for key, iface_obj in conf.ifaces.items():
-                dev = getattr(iface_obj, "network_name", None) or getattr(iface_obj, "npf_name", None) or str(key)
-                desc = _clean_text(getattr(iface_obj, "description", None) or getattr(iface_obj, "name", None) or str(key))
-                ip = getattr(iface_obj, "ip", None) or ""
-                if dev and dev not in seen:
-                    seen.add(dev)
-                    entries.append((dev, desc, str(ip)))
+                dev = (getattr(iface_obj, "npf_name", None)
+                       or getattr(iface_obj, "network_name", None) or str(key))
+                desc = _clean_text(getattr(iface_obj, "description", None)
+                                   or getattr(iface_obj, "name", None) or str(key))
+                ip = str(getattr(iface_obj, "ip", None) or "").strip()
+                mac = _clean_text(getattr(iface_obj, "mac", None))
+                identity = str(dev).casefold()
+                if dev and identity not in seen:
+                    seen.add(identity)
+                    records.append({"dev": str(dev), "description": desc, "ip": ip, "mac": mac})
     except Exception:
         pass
     try:
         for dev in (get_if_list() or []):
-            if dev and dev not in seen:
-                seen.add(dev)
-                entries.append((dev, _clean_text(dev), ""))
+            if dev and str(dev).casefold() not in seen:
+                seen.add(str(dev).casefold())
+                records.append({"dev": str(dev), "description": _clean_text(dev), "ip": "", "mac": ""})
     except Exception:
         pass
-    return entries
+    return records
+
+
+def _iter_scapy_ifaces():
+    """Wrapper legado: mantém a interface de retorno usada pelo restante do SCADA."""
+    return [(r["dev"], r["description"], r["ip"]) for r in _iter_scapy_iface_records()]
 
 
 def _resolve_scapy_iface(iface_name):
@@ -116,33 +149,39 @@ def _resolve_scapy_iface(iface_name):
 
 
 def resolve_c_mms_exe_path() -> str:
-    """Localiza o servidor C tanto no pacote PyInstaller quanto no projeto-fonte."""
+    """Localiza o servidor C em _MEIPASS, dist, pasta-raiz do projeto ou build_mms."""
     candidates = []
+    search_dirs = []
 
     if getattr(sys, "frozen", False):
         meipass = getattr(sys, "_MEIPASS", "")
-        if meipass:
-            if hasattr(os, "add_dll_directory"):
-                try:
-                    os.add_dll_directory(meipass)
-                except (OSError, AttributeError):
-                    pass
-            candidates.append(os.path.join(meipass, C_MMS_EXE_NAME))
-
         exe_dir = os.path.dirname(os.path.abspath(sys.executable))
+        if meipass:
+            search_dirs.append(meipass)
         if exe_dir:
-            if hasattr(os, "add_dll_directory"):
-                try:
-                    os.add_dll_directory(exe_dir)
-                except (OSError, AttributeError):
-                    pass
-            candidates.append(os.path.join(exe_dir, C_MMS_EXE_NAME))
+            search_dirs.extend((exe_dir, os.path.dirname(exe_dir)))
+        # O EXE pode ser iniciado com o diretório de trabalho na raiz do projeto.
+        search_dirs.append(os.getcwd())
     else:
         script_dir = os.path.dirname(os.path.abspath(__file__))
-        candidates.extend((
-            os.path.join(script_dir, C_MMS_EXE_NAME),
-            os.path.join(script_dir, "build_mms", C_MMS_EXE_NAME),
-        ))
+        search_dirs.extend((script_dir, os.path.join(script_dir, "build_mms")))
+
+    # Mantém a ordem, elimina diretórios repetidos e registra cada um para busca de DLLs.
+    unique_dirs = []
+    for directory in search_dirs:
+        if directory:
+            directory = os.path.abspath(directory)
+            if directory not in unique_dirs:
+                unique_dirs.append(directory)
+
+    for directory in unique_dirs:
+        if hasattr(os, "add_dll_directory"):
+            try:
+                os.add_dll_directory(directory)
+            except (OSError, AttributeError):
+                pass
+        candidates.append(os.path.join(directory, C_MMS_EXE_NAME))
+        candidates.append(os.path.join(directory, "build_mms", C_MMS_EXE_NAME))
 
     for path in candidates:
         if path and os.path.isfile(path):
@@ -165,9 +204,15 @@ class SubstationSCADAApp(ctk.CTk):
 
         self.state_lock = threading.Lock()
         self.running = True
+        # Fonte simulada local do barramento principal; inicia desenergizada.
+        self.main_bus_energized = False
         self._main_thread_id = threading.get_ident()
         self._protocol_error_queue = queue.Queue()
         self._last_protocol_error = {}
+        # Fila preserva todos os GOOSE recebidos; não descarta eventos
+        # de 89BP/89T1 quando chegam próximos aos pacotes dsBay.
+        self._pending_goose_events = queue.Queue()
+        self._last_goose_st_num = {}
 
         self.bay_status = {
             "52L1": {"name": "Disjuntor 52L1 (Linha)", "closed": True, "voltage": 230.0, "poles": {"A": True, "B": True, "C": True}, "discrepancy": False, "current": 180.0, "latency": 3.2},
@@ -185,6 +230,9 @@ class SubstationSCADAApp(ctk.CTk):
             "rated_mva": 150.0,
             "secondary_kv": 13.8,
         }
+
+        # Aplica a condição inicial da fonte: barra desligada = tensão/corrente nulas.
+        self._recalc_electrical_state()
 
         self.freq_hz = 60.0
         self.freq_override_active = False
@@ -224,6 +272,17 @@ class SubstationSCADAApp(ctk.CTk):
             "89BP": {"st_num": 1, "sq_num": 0, "closed": bool(self.bay_status["89BP"]["closed"])},
             "89T1": {"st_num": 1, "sq_num": 0, "closed": bool(self.bay_status["89T1"]["closed"])},
         }
+        # Publicador GOOSE agregado dsBay: independente do heartbeat legado e do assinante.
+        self.dsbay_goose_lock = threading.Lock()
+        self.dsbay_goose_running = False
+        self.dsbay_goose_thread = None
+        self.dsbay_goose_st_num = 1
+        self.dsbay_goose_sq_num = 0
+        self.dsbay_goose_last_values = None
+        self.dsbay_goose_tal_ms = 4000
+        self.dsbay_goose_app_id = 0x0001
+        self.dsbay_goose_dst_mac = "01:0c:cd:01:00:00"
+        self.dsbay_goose_conf_rev = 1
 
         self.sv_lock = threading.Lock()
         self.sv_running = False
@@ -271,6 +330,9 @@ class SubstationSCADAApp(ctk.CTk):
         default_ip = self.resolve_interface_ipv4(default_iface)
         self.mms_ip_entry_value = ctk.StringVar(value=default_ip if default_ip else "")
 
+        self.goose_subscriber = None
+        self.goose_subscriber_import_error = GOOSE_SUBSCRIBER_IMPORT_ERROR
+
         self.grid_rowconfigure(1, weight=1)
         self.grid_columnconfigure(0, weight=1)
 
@@ -281,15 +343,28 @@ class SubstationSCADAApp(ctk.CTk):
         self.after(1000, self.update_telemetry)
 
         self.protocol("WM_DELETE_WINDOW", self.on_close)
+        # Drena callbacks de rede em pequenos lotes, sem bloquear a interface.
+        self.after(50, self._drain_protocol_errors)
 
     def _deferred_startup(self):
         if not self.running:
             return
+
+        # Gera o ICD antes de qualquer inicialização do assinante GOOSE.
+        # O arquivo é gravado ao lado do executável do assinante.
+        self.export_current_scl(ask_dialog=False)
+
         threading.Thread(target=self.start_mms_server, daemon=True).start()
 
+        # O heartbeat legado permanece para os GOOSE dedicados 89BP/89T1.
         self.thread_goose_hb = threading.Thread(target=self._loop_heartbeat_goose, daemon=True)
         self.thread_goose_hb.start()
         self._publish_switch_goose(force_heartbeat=True)
+
+        # Publica automaticamente o DataSet dsBay, incluindo 52L1 e 52L2.
+        # O assinante já está configurado para APPID 0x0001 / gcb01 / dsBay;
+        # exigir clique manual deixava os disjuntores sem publicação GOOSE.
+        self.start_dsbay_goose_publisher()
 
         self.thread_sv = threading.Thread(target=self._loop_sampled_values, daemon=True)
         self.thread_sv.start()
@@ -312,11 +387,38 @@ class SubstationSCADAApp(ctk.CTk):
             self._protocol_error_queue.put((protocol, message))
 
     def _drain_protocol_errors(self):
-        while True:
+        if not self.running:
+            return
+
+        # Processa os GOOSE em ordem de chegada. Uma variável única descartava
+        # eventos quando dsBay, 89BP e 89T1 chegavam antes do próximo ciclo da GUI.
+        goose_processed = 0
+        while goose_processed < 100:
+            try:
+                pending_goose = self._pending_goose_events.get_nowait()
+            except queue.Empty:
+                break
+            goose_processed += 1
+            try:
+                self._apply_goose_subscriber_event(pending_goose)
+            except Exception as exc:
+                message = f"{type(exc).__name__}: {exc}"
+                self._last_protocol_error["GOOSE-UI"] = message
+                ts = datetime.now().strftime("%H:%M:%S.%f")[:-3]
+                line = f"[{ts}] [GOOSE-UI] FALHA ao aplicar evento recebido: {message}\n"
+                if hasattr(self, "soe_box"):
+                    self.log_soe(line)
+                if hasattr(self, "alarm_box"):
+                    self.log_alarm(line)
+
+        # Limita o trabalho por ciclo para preservar a responsividade da GUI.
+        processed = 0
+        while processed < 100:
             try:
                 protocol, message = self._protocol_error_queue.get_nowait()
             except queue.Empty:
                 break
+            processed += 1
             if protocol == "__UI_CALLBACK__":
                 callback, args = message
                 try:
@@ -331,6 +433,9 @@ class SubstationSCADAApp(ctk.CTk):
                 self.log_alarm(line)
             if hasattr(self, "soe_box"):
                 self.log_soe(line)
+
+        if self.running:
+            self.after(50, self._drain_protocol_errors)
 
     def _init_udp_cmd_listener(self):
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -431,6 +536,288 @@ class SubstationSCADAApp(ctk.CTk):
 
         self._ui_call(self._finish_remote_operate_ui, bay_id, close_target)
 
+    def on_goose_event(self, payload):
+        """Enfileira cada GOOSE recebido para aplicação ordenada na GUI."""
+        if not self.running:
+            return
+        self._pending_goose_events.put(payload)
+
+    @staticmethod
+    def _parse_bool_or_dbpos(raw_val):
+        if isinstance(raw_val, bool):
+            return raw_val
+        if isinstance(raw_val, (int, float)):
+            if int(raw_val) == 2:
+                return True
+            if int(raw_val) == 1:
+                return False
+            return bool(raw_val)
+        if isinstance(raw_val, str):
+            low = raw_val.strip().lower()
+            if low in ("on", "true", "closed", "fechado", "2", "dbpos(2)"):
+                return True
+            if low in ("off", "false", "open", "aberto", "1", "dbpos(1)"):
+                return False
+        return None
+
+    def _apply_goose_subscriber_event(self, payload):
+        """Interpreta o dataset GOOSE dsBay e atualiza os nove sinais no SCADA."""
+        if not self.running:
+            return
+
+        ts = datetime.now().strftime("%H:%M:%S.%f")[:-3]
+
+        if not isinstance(payload, dict):
+            self.log_soe(f"[{ts}] [GOOSE-SUB] {payload}\\n")
+            return
+
+        go_id = str(payload.get("goID", ""))
+
+        gocb_ref = str(payload.get("gocbRef", ""))
+        st_num = payload.get("stNum", "?")
+        sq_num = payload.get("sqNum", "?")
+
+        # Os GOOSE dedicados dos seccionadores são tratados separadamente do dsBay.
+        # Dbpos é ENUM: 0=intermediate, 1=off/open, 2=on/closed, 3=bad-state.
+        dedicated_switch = None
+        if gocb_ref.endswith("$GO$gcb89BP") or go_id.upper() in ("POS_89BP", "89BP"):
+            dedicated_switch = "89BP"
+        elif gocb_ref.endswith("$GO$gcb89T1") or go_id.upper() in ("POS_89T1", "89T1"):
+            dedicated_switch = "89T1"
+
+        if dedicated_switch is not None:
+            event_key = gocb_ref or go_id or dedicated_switch
+            previous_st_num = self._last_goose_st_num.get(event_key)
+            if previous_st_num == st_num:
+                return
+
+            structured = payload.get("valuesStructured")
+            if not isinstance(structured, list) or len(structured) != 1 or not isinstance(structured[0], dict):
+                self.log_soe(
+                    f"[{ts}] [GOOSE-SUB] ERRO: {dedicated_switch} requer exatamente 1 membro estruturado. Evento descartado.\n"
+                )
+                return
+
+            member = structured[0]
+            data_type = str(member.get("dataType", member.get("type", ""))).strip().lower()
+            if data_type and data_type not in ("bit string", "integer", "unsigned", "enum", "dbpos", "bitstring"):
+                self.log_soe(
+                    f"[{ts}] [GOOSE-SUB] ERRO: tipo Dbpos inesperado em {dedicated_switch}: {data_type!r}.\n"
+                )
+                return
+
+            raw_value = member.get("value", member.get("val", member.get("state")))
+            if isinstance(raw_value, bool):
+                closed = None
+            elif isinstance(raw_value, (int, float)):
+                numeric = int(raw_value)
+                closed = (numeric == 2) if float(raw_value) == numeric and numeric in (1, 2) else None
+            elif isinstance(raw_value, str):
+                normalized = raw_value.strip().lower().replace(" ", "")
+                dbpos_map = {
+                    # TShark pode expor o bitstring Dbpos como octeto hexadecimal:
+                    # 0x80 = 10 (ON/fechado); 0x40 = 01 (OFF/aberto).
+                    "80": True, "0x80": True, "40": False, "0x40": False,
+                    "10": True, "01": False, "2": True, "1": False,
+                    "dbpos(2)": True, "dbpos(1)": False,
+                    "on": True, "closed": True, "fechado": True,
+                    "off": False, "open": False, "aberto": False,
+                }
+                closed = dbpos_map.get(normalized)
+            else:
+                closed = None
+
+            if closed is None:
+                self.log_soe(
+                    f"[{ts}] [GOOSE-SUB] ERRO: Dbpos inválido em {dedicated_switch}: {raw_value!r}. Evento descartado.\n"
+                )
+                return
+
+            self._last_goose_st_num[event_key] = st_num
+            state_changed = False
+            with self.state_lock:
+                item = self.bay_status[dedicated_switch]
+                if item["closed"] != closed:
+                    item["closed"] = closed
+                    for pole in item["poles"]:
+                        item["poles"][pole] = closed
+                    item["discrepancy"] = False
+                    state_changed = True
+                self._recalc_electrical_state()
+
+            self.log_soe(
+                f"[{ts}] [GOOSE-SUB] {dedicated_switch} decodificado: "
+                f"{'FECHADO' if closed else 'ABERTO'} (Dbpos={raw_value!r}, StNum={st_num}).\n"
+            )
+            if state_changed:
+                self.draw_mimic_diagram()
+                self.update_control_buttons_visual()
+                self.refresh_nodes_tree()
+                self.send_udp_state_to_c()
+            return
+
+        # O dataset agregado dsBay é identificado pelo goID ou pelo GoCBRef.
+        is_dsbay = (
+            go_id == "DS_BAY_230KV"
+            or gocb_ref.endswith("$GO$gcb01")
+        )
+        if not is_dsbay:
+            return
+
+        # SqNum cresce nas retransmissões; novo StNum indica mudança de estado.
+        event_key = gocb_ref or go_id or "dsBay"
+        previous_st_num = self._last_goose_st_num.get(event_key)
+        if previous_st_num == st_num:
+            return
+
+        self.log_soe(
+            f"[{ts}] [GOOSE-SUB] goID={go_id} "
+            f"stNum={st_num} sqNum={sq_num}\n"
+        )
+
+        structured = payload.get("valuesStructured")
+        if not isinstance(structured, list) or len(structured) != 9:
+            received = len(structured) if isinstance(structured, list) else 0
+            self.log_soe(
+                f"[{ts}] [GOOSE-SUB] ERRO: dsBay requer 9 membros; "
+                f"recebidos={received}. Evento descartado.\\n"
+            )
+            return
+
+        try:
+            expected_types = (
+                ("Bit String", "Integer", "Unsigned", "Enum"),
+                ("Bit String", "Integer", "Unsigned", "Enum"),
+                ("Bit String", "Integer", "Unsigned", "Enum"),
+                ("Bit String", "Integer", "Unsigned", "Enum"),
+                ("Floating Point",), ("Floating Point",), ("Floating Point",),
+                ("Boolean",), ("Boolean",),
+            )
+            for index, allowed in enumerate(expected_types):
+                actual = structured[index].get("dataType")
+                if actual not in allowed:
+                    raise ValueError(
+                        f"membro {index + 1}: tipo {actual!r}; esperado um de {allowed!r}"
+                    )
+
+            raw = [item.get("value") for item in structured]
+
+            # IEC 61850 Dbpos: 10/2 = ON (fechado); 01/1 = OFF (aberto).
+            # Algumas implementações entregam o valor enumerado como inteiro,
+            # outras como texto binário de dois bits.
+            states = []
+            for index in range(4):
+                value = raw[index]
+                if isinstance(value, bool):
+                    raise ValueError(
+                        f"Dbpos inválido no membro {index + 1}: Boolean não é Dbpos"
+                    )
+                if isinstance(value, (int, float)):
+                    numeric = int(value)
+                    if float(value) != numeric or numeric not in (1, 2):
+                        raise ValueError(
+                            f"Dbpos inválido no membro {index + 1}: {value!r}"
+                        )
+                    states.append(numeric == 2)
+                    continue
+
+                if isinstance(value, str):
+                    normalized = value.strip().lower().replace(" ", "")
+                    dbpos_map = {
+                        # Representação de bitstring do TShark: 0x80=10, 0x40=01.
+                        "80": True, "0x80": True, "40": False, "0x40": False,
+                        "10": True, "01": False,
+                        "2": True, "1": False,
+                        "dbpos(2)": True, "dbpos(1)": False,
+                        "on": True, "closed": True, "fechado": True,
+                        "off": False, "open": False, "aberto": False,
+                    }
+                    if normalized in dbpos_map:
+                        states.append(dbpos_map[normalized])
+                        continue
+
+                raise ValueError(
+                    f"Dbpos inválido no membro {index + 1}: {value!r}"
+                )
+
+            frequency = float(raw[4])
+            voltage = float(raw[5])
+            current = float(raw[6])
+
+            if not all(math.isfinite(value) for value in (frequency, voltage, current)):
+                raise ValueError("frequência, tensão ou corrente não finita")
+            if frequency <= 0 or voltage < 0 or current < 0:
+                raise ValueError("frequência, tensão ou corrente fora da faixa válida")
+
+            underfrequency_trip = raw[7]
+            overfrequency_trip = raw[8]
+            if not isinstance(underfrequency_trip, bool):
+                raise ValueError("PTUF1.Op.general não foi decodificado como Boolean")
+            if not isinstance(overfrequency_trip, bool):
+                raise ValueError("PTOF1.Op.general não foi decodificado como Boolean")
+
+        except (ValueError, TypeError, KeyError, IndexError, OverflowError) as exc:
+            self.log_soe(
+                f"[{ts}] [GOOSE-SUB] ERRO ao interpretar dsBay: {exc}. "
+                f"Evento descartado.\\n"
+            )
+            return
+
+        self._last_goose_st_num[event_key] = st_num
+        state_changed = False
+        equipment = ("52L1", "52L2", "89BP", "89T1")
+
+        with self.state_lock:
+            for name, closed in zip(equipment, states):
+                item = self.bay_status[name]
+                if item["closed"] != closed:
+                    item["closed"] = closed
+                    for pole in item["poles"]:
+                        item["poles"][pole] = closed
+                    item["discrepancy"] = False
+                    state_changed = True
+
+            if self.freq_hz != frequency:
+                self.freq_hz = frequency
+                state_changed = True
+
+            if self.transf_status["voltage"] != voltage:
+                self.transf_status["voltage"] = voltage
+                state_changed = True
+
+            if self.transf_status["current"] != current:
+                self.transf_status["current"] = current
+                state_changed = True
+
+            if self.prot_81["81U_tripped"] != underfrequency_trip:
+                self.prot_81["81U_tripped"] = underfrequency_trip
+                state_changed = True
+
+            if self.prot_81["81O_tripped"] != overfrequency_trip:
+                self.prot_81["81O_tripped"] = overfrequency_trip
+                state_changed = True
+
+            # Atualiza correntes por equipamento e coerência elétrica do bay.
+            self._recalc_electrical_state()
+
+        self.log_soe(
+            f"[{ts}] [GOOSE-SUB] dsBay decodificado: "
+            f"52L1={'FECHADO' if states[0] else 'ABERTO'} | "
+            f"52L2={'FECHADO' if states[1] else 'ABERTO'} | "
+            f"89BP={'FECHADA' if states[2] else 'ABERTA'} | "
+            f"89T1={'FECHADA' if states[3] else 'ABERTA'} | "
+            f"F={frequency:.3f} Hz | V={voltage:.3f} kV | "
+            f"I={current:.3f} A | "
+            f"81U={'ATUADA' if underfrequency_trip else 'NORMAL'} | "
+            f"81O={'ATUADA' if overfrequency_trip else 'NORMAL'}\\n"
+        )
+
+        if state_changed:
+            self.draw_mimic_diagram()
+            self.update_control_buttons_visual()
+            self.refresh_nodes_tree()
+            self.send_udp_state_to_c()
+
     def _loop_udp_commands(self):
         while self.running:
             sock = self._udp_rx_sock
@@ -471,6 +858,16 @@ class SubstationSCADAApp(ctk.CTk):
     def on_close(self):
         self.running = False
         self.sv_running = False
+        self.stop_dsbay_goose_publisher()
+        if self.goose_subscriber is not None:
+            for method_name in ("stop", "shutdown"):
+                fn = getattr(self.goose_subscriber, method_name, None)
+                if callable(fn):
+                    try:
+                        fn()
+                    except Exception:
+                        pass
+                    break
         try:
             if self._udp_rx_sock is not None:
                 self._udp_rx_sock.close()
@@ -554,35 +951,66 @@ $jsonText = ConvertTo-Json -InputObject $result -Depth 4 -Compress
             except (OSError, subprocess.SubprocessError, json.JSONDecodeError, ValueError):
                 adapters = []
 
-        if not adapters and SCAPY_AVAILABLE:
-            for dev, desc, ip in _iter_scapy_ifaces():
+        if SCAPY_AVAILABLE:
+            for rec in _iter_scapy_iface_records():
+                dev = _clean_text(rec.get("dev"))
+                desc = _clean_text(rec.get("description") or dev)
+                ip = _clean_text(rec.get("ip"))
+                mac = _clean_text(rec.get("mac")).replace("-", ":").lower()
+                desc_low = desc.casefold()
+                is_wifi = any(token in desc_low for token in ("wi-fi", "wifi", "wireless", "wlan", "802.11"))
                 clean_ip = []
                 try:
-                    parsed = ipaddress.IPv4Address(str(ip).strip())
+                    parsed = ipaddress.IPv4Address(ip)
                     if not parsed.is_loopback and not parsed.is_link_local and not parsed.is_unspecified and not parsed.is_multicast:
                         clean_ip = [str(parsed)]
                 except ipaddress.AddressValueError:
                     pass
-                nome_limpo = _clean_text(desc or dev)
+
+                matched = None
+                for item in adapters:
+                    item_mac = _clean_text(item.get("mac")).replace("-", ":").lower()
+                    item_desc = _clean_text(item.get("description")).casefold()
+                    item_name = _clean_text(item.get("name")).casefold()
+                    if (mac and item_mac and mac == item_mac) or desc_low in (item_desc, item_name):
+                        matched = item
+                        break
+                    if is_wifi and any(token in (item_desc + " " + item_name) for token in ("wi-fi", "wifi", "wireless", "wlan", "802.11")):
+                        matched = item
+                        break
+
+                if matched is not None:
+                    matched["scapy_dev"] = dev
+                    if clean_ip:
+                        matched["ipv4"] = list(dict.fromkeys(matched.get("ipv4", []) + clean_ip))
+                    if mac and not matched.get("mac"):
+                        matched["mac"] = mac
+                    continue
+
                 adapters.append({
-                    "name": nome_limpo,
-                    "description": nome_limpo,
-                    "status": "Detectada",
-                    "mac": "",
+                    "name": "Wi-Fi" if is_wifi else (desc or dev),
+                    "description": desc or dev,
+                    "status": "Detectada pelo Npcap",
+                    "mac": mac,
                     "ipv4": clean_ip,
                     "scapy_dev": dev,
                 })
 
         consolidated = {}
         for item in adapters:
-            key = item["name"].casefold()
-            if not key:
+            name = _clean_text(item.get("name"))
+            if not name:
                 continue
+            key = name.casefold()
             if key not in consolidated:
                 consolidated[key] = item
             else:
                 existing = consolidated[key]
                 existing["ipv4"] = list(dict.fromkeys(existing.get("ipv4", []) + item.get("ipv4", [])))
+                if item.get("scapy_dev"):
+                    existing["scapy_dev"] = item["scapy_dev"]
+                if not existing.get("mac") and item.get("mac"):
+                    existing["mac"] = item["mac"]
         return list(consolidated.values())
 
     def _adapter_for_name(self, iface_name):
@@ -645,6 +1073,68 @@ $jsonText = ConvertTo-Json -InputObject $result -Depth 4 -Compress
         if not adapter or current_ip not in adapter.get("ipv4", []):
             self.mms_ip_entry_value.set(self.resolve_interface_ipv4(current))
         self.update_mms_badge()
+
+    def export_current_scl(self, ask_dialog=False):
+        if not SCL_EXPORT_AVAILABLE or export_scl_icd is None:
+            msg = f"[SCL] Exportador indisponível: {SCL_EXPORT_IMPORT_ERROR or 'scl_export.py não encontrado'}."
+            self.log_alarm(msg + "\n")
+            return None
+
+        iface = _clean_text(self.interface_selecionada.get() if hasattr(self, "interface_selecionada") else "")
+        ip_val = _clean_text(self.mms_ip_entry_value.get() if hasattr(self, "mms_ip_entry_value") else "")
+        if not ip_val:
+            ip_val = self.resolve_interface_ipv4(iface) or "127.0.0.1"
+
+        with self.mms_lock:
+            port_val = self.mms_port_active or 102
+            if self.mms_running and self.mms_bind_ip:
+                ip_val = self.mms_bind_ip
+
+        subscriber_exe = ""
+        if callable(resolve_goose_subscriber_exe_path):
+            try:
+                subscriber_exe = resolve_goose_subscriber_exe_path() or ""
+            except Exception:
+                subscriber_exe = ""
+
+        if subscriber_exe and os.path.isfile(subscriber_exe):
+            base_dir = os.path.dirname(os.path.abspath(subscriber_exe))
+        else:
+            base_dir = (
+                os.path.dirname(os.path.abspath(sys.executable))
+                if getattr(sys, "frozen", False)
+                else os.path.dirname(os.path.abspath(__file__))
+            )
+
+        os.makedirs(base_dir, exist_ok=True)
+        default_path = os.path.join(base_dir, "E230kV_Substation.icd")
+
+        out_path = default_path
+        if ask_dialog:
+            try:
+                out_path = filedialog.asksaveasfilename(
+                    title="Salvar SCL/ICD",
+                    defaultextension=".icd",
+                    initialfile="E230kV_Substation.icd",
+                    initialdir=base_dir,
+                    filetypes=[("SCL/ICD", "*.icd"), ("Todos os arquivos", "*.*")],
+                )
+            except Exception:
+                out_path = default_path
+            if not out_path:
+                self.log_soe("[SCL] Exportação cancelada pelo usuário.\n")
+                return None
+
+        try:
+            saved_path = export_scl_icd(out_path, mms_ip=ip_val, mms_port=port_val)
+            ts = datetime.now().strftime("%H:%M:%S.%f")[:-3]
+            line = f"[{ts}] [SCL] ICD exportado em '{saved_path}' (IP={ip_val}, Porta={port_val}, Placa={iface or 'auto'}).\n"
+            self.log_soe(line)
+            return saved_path
+        except Exception as exc:
+            err_line = f"[SCL] Falha ao exportar ICD: {exc}\n"
+            self.log_alarm(err_line)
+            return None
 
     def update_mms_badge(self):
         if not hasattr(self, "lbl_mms_status"):
@@ -754,7 +1244,7 @@ $jsonText = ConvertTo-Json -InputObject $result -Depth 4 -Compress
         self.log_soe(f"[{ts}] [REDE] Placa alterada para '{placa_limpa}' (IPv4: {ip_novo}) | MMS: {status_mms}.\n")
 
     def create_header(self):
-        header_frame = ctk.CTkFrame(self, height=55, corner_radius=0, fg_color=("#1f1f1f", "#141414"))
+        header_frame = ctk.CTkFrame(self, height=96, corner_radius=0, fg_color=("#1f1f1f", "#141414"))
         header_frame.grid(row=0, column=0, sticky="ew")
         header_frame.grid_columnconfigure(4, weight=1)
 
@@ -793,16 +1283,37 @@ $jsonText = ConvertTo-Json -InputObject $result -Depth 4 -Compress
             text_color="#00e676",
             fg_color="#122b1d",
             corner_radius=6,
+            width=340,
+            height=32,
+            wraplength=320,
+            anchor="w",
+            justify="left",
             padx=10,
             pady=4
         )
-        self.lbl_mms_status.grid(row=0, column=2, padx=6, pady=8)
+        self.lbl_mms_status.grid(row=0, column=2, padx=6, pady=8, sticky="w")
 
-        proto_frame = ctk.CTkFrame(header_frame, fg_color="transparent")
-        proto_frame.grid(row=0, column=3, padx=6, pady=5)
+        # Linha exclusiva para os comandos de protocolo e exportação SCL.
+        # Os três botões compartilham o mesmo frame para permanecerem lado a lado.
+        scl_frame = ctk.CTkFrame(header_frame, fg_color="transparent", height=36)
+        scl_frame.grid(row=1, column=0, columnspan=5, padx=12, pady=(0, 8), sticky="ew")
+        scl_frame.grid_propagate(False)
+
+
+        self.btn_export_scl = ctk.CTkButton(
+            scl_frame,
+            text="Exportar SCL",
+            width=130,
+            height=28,
+            fg_color="#1f4e78",
+            hover_color="#163a5a",
+            font=ctk.CTkFont(size=11, weight="bold"),
+            command=lambda: self.export_current_scl(ask_dialog=True),
+        )
+        self.btn_export_scl.pack(side="left", anchor="w", padx=(0, 6))
 
         self.btn_sv_toggle = ctk.CTkButton(
-            proto_frame,
+            scl_frame,
             text="SV: OFF",
             width=74,
             height=28,
@@ -814,7 +1325,7 @@ $jsonText = ConvertTo-Json -InputObject $result -Depth 4 -Compress
         self.btn_sv_toggle.pack(side="left", padx=3)
 
         self.btn_mms_toggle = ctk.CTkButton(
-            proto_frame,
+            scl_frame,
             text="MMS: ON",
             width=82,
             height=28,
@@ -827,12 +1338,12 @@ $jsonText = ConvertTo-Json -InputObject $result -Depth 4 -Compress
 
         status_txt = "ESTADO: NORMAL (GOOSE + MMS | Npcap)" if SCAPY_AVAILABLE else "ESTADO: NORMAL (Simulação + MMS)"
         self.status_box = ctk.CTkLabel(
-            header_frame,
+            scl_frame,
             text=status_txt,
             text_color="#00ff00" if SCAPY_AVAILABLE else "#f39c12",
             font=ctk.CTkFont(size=11, weight="bold")
         )
-        self.status_box.grid(row=0, column=4, padx=12, pady=10, sticky="e")
+        self.status_box.pack(side="right", anchor="e", padx=(8, 0))
 
     def create_tabview(self):
         self.tabview = ctk.CTkTabview(self, fg_color="#1a1a1a")
@@ -845,6 +1356,7 @@ $jsonText = ConvertTo-Json -InputObject $result -Depth 4 -Compress
         self.tab_trends = self.tabview.add("Gráficos de Tendência Multi-Variável")
         self.tab_nodes = self.tabview.add("Nós IEC 61850")
         self.tab_soe = self.tabview.add("Logger SOE")
+        self.tab_goose_subscriber = self.tabview.add("GOOSE Subscriber")
 
         self.build_mimic_tab()
         self.build_control_tab()
@@ -853,6 +1365,28 @@ $jsonText = ConvertTo-Json -InputObject $result -Depth 4 -Compress
         self.build_trends_tab()
         self.build_nodes_tab()
         self.build_soe_tab()
+        if GooseSubscriberModule is not None:
+            try:
+                self.goose_subscriber = GooseSubscriberModule(
+                    parent=self.tab_goose_subscriber,
+                    udp_host="0.0.0.0",
+                    udp_port=50104,
+                    on_event=self.on_goose_event,
+                    on_log=lambda line: self._ui_call(self.log_soe, f"{line}\n"),
+                )
+                if getattr(self, 'goose_subscriber', None) is not None:
+                    self.goose_subscriber.app = self
+                self.goose_subscriber.build_tab(self.tab_goose_subscriber)
+            except Exception as exc:
+                self.goose_subscriber = None
+                self.goose_subscriber_import_error = f"{type(exc).__name__}: {exc}"
+        if self.goose_subscriber is None:
+            ctk.CTkLabel(
+                self.tab_goose_subscriber,
+                text=f"GOOSE Subscriber indisponível: {self.goose_subscriber_import_error or 'módulo não carregado'}.\nVerifique se goose_subscriber_bridge.py está na pasta do SCADA.",
+                text_color="#ffb74d",
+                justify="left",
+            ).pack(padx=20, pady=20, anchor="w")
 
     # =========================================================================
     # TOPOLOGIA DO UNIFILAR (MIMIC DIAGRAM) & INTERTRAVAMENTOS (CILO)
@@ -864,7 +1398,8 @@ $jsonText = ConvertTo-Json -InputObject $result -Depth 4 -Compress
         b1_ok = self.bay_status["52L1"]["closed"] and not self.bay_status["52L1"]["discrepancy"]
         b2_ok = self.is_transfer_bus_energized()
         bp_ok = self.bay_status["89BP"]["closed"] and not self.bay_status["89BP"]["discrepancy"]
-        return bool(b1_ok or (bp_ok and b2_ok))
+        # O bay/TR1 só pode receber tensão quando a fonte principal estiver ligada.
+        return bool(self.main_bus_energized and (b1_ok or (bp_ok and b2_ok)))
 
     def has_any_voltage_reference(self):
         return bool(self.is_bay_energized() or self.is_transfer_bus_energized())
@@ -976,6 +1511,7 @@ $jsonText = ConvertTo-Json -InputObject $result -Depth 4 -Compress
 
     def _compute_electrical_measurements(self):
         with self.state_lock:
+            main_bus_active = bool(self.main_bus_energized)
             bus_inf_active = self.is_bay_energized()
             tr_bar_active = self.is_transfer_bus_energized()
             tr_voltage = float(self.transf_status["voltage"]) if bus_inf_active else 0.0
@@ -1000,6 +1536,7 @@ $jsonText = ConvertTo-Json -InputObject $result -Depth 4 -Compress
         sec_current_a = (s_mva * 1000.0) / (math.sqrt(3.0) * sec_kv) if (bus_inf_active and sec_kv > 0) else 0.0
 
         return {
+            "main_bus_active": main_bus_active,
             "bus_active": bus_inf_active,
             "tr_bar_active": tr_bar_active,
             "voltage_kv": tr_voltage,
@@ -1042,9 +1579,26 @@ $jsonText = ConvertTo-Json -InputObject $result -Depth 4 -Compress
         btn_frame = ctk.CTkFrame(tab, fg_color="transparent")
         btn_frame.grid(row=3, column=0, pady=(4, 8))
 
+        ctk.CTkButton(btn_frame, text="Energizar Barra Principal", fg_color="#16803c", command=lambda: self.set_main_bus_energized(True)).pack(side="left", padx=5)
+        ctk.CTkButton(btn_frame, text="Desenergizar Barra Principal", fg_color="#455a64", command=lambda: self.set_main_bus_energized(False)).pack(side="left", padx=5)
         ctk.CTkButton(btn_frame, text="Atualizar Desenho", fg_color="#2980b9", command=self.draw_mimic_diagram).pack(side="left", padx=5)
         ctk.CTkButton(btn_frame, text="Restabelecer Subestação", fg_color="#16a085", command=self.reset_patio).pack(side="left", padx=5)
         ctk.CTkButton(btn_frame, text="Simular Discrepância de Polos (52L1)", fg_color="#d35400", command=self.trigger_pole_discrepancy).pack(side="left", padx=5)
+
+    def set_main_bus_energized(self, energized: bool):
+        """Comando exclusivamente local da fonte simulada do barramento principal."""
+        target = bool(energized)
+        with self.state_lock:
+            if self.main_bus_energized == target:
+                return
+            self.main_bus_energized = target
+            self._recalc_electrical_state()
+
+        # Atualização apenas da interface local: sem GOOSE, MMS, UDP ou telecomando.
+        self.draw_mimic_diagram()
+        ts = datetime.now().strftime("%H:%M:%S.%f")[:-3]
+        estado = "ENERGIZADA" if target else "DESENERGIZADA"
+        self.log_soe(f"[{ts}] [BARRAMENTO PRINCIPAL] Fonte local {estado}. Sem publicação GOOSE ou manobra remota.\n")
 
     def _build_measurements_panel(self, parent):
         panel = ctk.CTkFrame(parent, fg_color="#0e131a", border_width=1, border_color="#2b3a4a", corner_radius=8)
@@ -1146,19 +1700,16 @@ $jsonText = ConvertTo-Json -InputObject $result -Depth 4 -Compress
             text_color="#a5d6a7" if active else "#ffb74d"
         )
 
-    # =========================================================================
-    # SIMBOLOGIA PADRÃO DO UNIFILAR (52L1 / 52L2, 89BP / 89T1 E TR1)
-    # =========================================================================
-    def _draw_breaker_52(self, c, cx, cy, size, is_closed, label, energized_green, discrepancy=False):
-        """Disjuntor quadrado sólido: verde quando fechado/energizado, vermelho quando aberto."""
+    def _draw_breaker_52(self, c, cx, cy, size, is_closed, label, energized_green, discrepancy=False, is_energized=None):
+        """Verde: fechado e energizado; cinza: fechado sem tensão; vermelho: aberto."""
         half = size / 2.0
         if discrepancy:
             fill_color = "#ff1744" if self.animation_toggle else "#c62828"
             outline_color = "#ffd600"
             txt_color = "#ffffff"
         elif is_closed:
-            fill_color = energized_green
-            outline_color = "#a5d6a7"
+            fill_color = energized_green if is_energized is not False else "#607d8b"
+            outline_color = "#a5d6a7" if is_energized is not False else "#90a4ae"
             txt_color = "#000000"
         else:
             fill_color = "#d32f2f"
@@ -1224,6 +1775,7 @@ $jsonText = ConvertTo-Json -InputObject $result -Depth 4 -Compress
         bp_closed = m["bp_closed"]
         b3_closed = m["b3_closed"]
         b1_disc = m["b1_disc"]
+        main_bus_active = m["main_bus_active"]
         transf_bar_active = m["tr_bar_active"]
         bus_inf_active = m["bus_active"]
         tr_voltage = m["voltage_kv"]
@@ -1241,8 +1793,10 @@ $jsonText = ConvertTo-Json -InputObject $result -Depth 4 -Compress
         mv_color = "#ffd600"
         deenergized_color = "#455a64"
 
-        c.create_line(width * 0.10, height * 0.09, width * 0.90, height * 0.09, fill=energized_green, width=5)
-        c.create_text(width * 0.50, height * 0.04, text="BARRAMENTO PRINCIPAL 230kV [ENERGIZADO]", fill=energized_green, font=("Consolas", 10, "bold"))
+        main_bus_color = energized_green if main_bus_active else deenergized_color
+        main_bus_status = "ENERGIZADO" if main_bus_active else "DESENERGIZADO"
+        c.create_line(width * 0.10, height * 0.09, width * 0.90, height * 0.09, fill=main_bus_color, width=5)
+        c.create_text(width * 0.50, height * 0.04, text=f"BARRAMENTO PRINCIPAL 230kV [{main_bus_status}]", fill=main_bus_color, font=("Consolas", 10, "bold"))
 
         transf_bar_color = energized_green if transf_bar_active else deenergized_color
         transf_bar_text_status = "ENERGIZADO" if transf_bar_active else "DESENERGIZADO"
@@ -1261,13 +1815,14 @@ $jsonText = ConvertTo-Json -InputObject $result -Depth 4 -Compress
         half_b = b_size / 2.0
         cy_breakers = height * 0.34
 
-        line1_color = energized_green if (b1_closed and not b1_disc) else deenergized_color
+        line1_energized = bool(main_bus_active and b1_closed and not b1_disc)
+        line1_color = energized_green if line1_energized else deenergized_color
         line2_color = energized_green if b2_closed else deenergized_color
 
-        c.create_line(width * 0.36, height * 0.09, width * 0.36, cy_breakers - half_b, fill=energized_green, width=3)
+        c.create_line(width * 0.36, height * 0.09, width * 0.36, cy_breakers - half_b, fill=main_bus_color, width=3)
         c.create_line(width * 0.64, height * 0.21, width * 0.64, cy_breakers - half_b, fill=line2_color, width=3)
 
-        self._draw_breaker_52(c, width * 0.36, cy_breakers, b_size, b1_closed, "52L1", energized_green, discrepancy=b1_disc)
+        self._draw_breaker_52(c, width * 0.36, cy_breakers, b_size, b1_closed, "52L1", energized_green, discrepancy=b1_disc, is_energized=line1_energized)
         self._draw_breaker_52(c, width * 0.64, cy_breakers, b_size, b2_closed, "52L2", energized_green, discrepancy=False)
 
         bp_x = width * 0.22
@@ -1355,19 +1910,8 @@ $jsonText = ConvertTo-Json -InputObject $result -Depth 4 -Compress
                 font=("Consolas", 8, "bold" if is_bold else "normal")
             )
 
-        c.create_text(
-            width * 0.50,
-            height * 0.96,
-            text=f"TR1 (230/13.8kV) [{tr_text_status}] | V: {tr_voltage:.1f}kV | I: {current_val:.1f}A | P: {p_mw:.2f}MW | F: {freq_val:.2f}Hz",
-            fill=energized_green if bus_inf_active else "#e53935",
-            font=("Consolas", 9, "bold")
-        )
-
         self.refresh_measurements_panel()
 
-    # =========================================================================
-    # TELECOMANDO & INTERTRAVAMENTOS (CILO)
-    # =========================================================================
     def build_control_tab(self):
         tab = self.tab_control
         ctk.CTkLabel(tab, text="Módulo de Telecomando e Intertravamentos Lógicos CILO (230kV)", font=ctk.CTkFont(size=14, weight="bold")).pack(pady=12)
@@ -1425,9 +1969,6 @@ $jsonText = ConvertTo-Json -InputObject $result -Depth 4 -Compress
                 btns["fechar"].configure(fg_color=close_green, hover_color=close_green_hover, text_color="white", border_width=2, border_color="#a5d6a7")
                 btns["abrir"].configure(fg_color=disabled_gray, hover_color=disabled_gray, text_color="#9e9e9e", border_width=0)
 
-    # =========================================================================
-    # PROTEÇÃO ANSI (INCLUINDO 81U SUBFREQUÊNCIA E 81O SOBREFREQUÊNCIA)
-    # =========================================================================
     def build_protection_tab(self):
         tab = self.tab_prot
         tab.grid_rowconfigure(3, weight=1)
@@ -1618,9 +2159,6 @@ $jsonText = ConvertTo-Json -InputObject $result -Depth 4 -Compress
         for ansi_code, desc in pending_trips:
             self.simulate_ansi_trip(ansi_code, desc)
 
-    # =========================================================================
-    # ALARMES, TENDÊNCIAS (COM FREQUÊNCIA HZ), NÓS IEC 61850 E SOE
-    # =========================================================================
     def build_alarms_tab(self):
         tab = self.tab_alarms
         tab.grid_rowconfigure(1, weight=1)
@@ -1812,9 +2350,6 @@ $jsonText = ConvertTo-Json -InputObject $result -Depth 4 -Compress
         self.soe_box.insert("0.0", f"[{datetime.now().strftime('%H:%M:%S.000')}] [SOE] Inicialização completa dos relés ANSI, 81U/81O e lógica CILO.\n")
         self.soe_box.configure(state="disabled")
 
-    # =========================================================================
-    # PROTOCOLO IEC 61850 GOOSE (LAYER 2 / ETHERTYPE 0x88B8)
-    # =========================================================================
     def _get_source_mac(self, iface_name):
         resolved = _resolve_scapy_iface(iface_name)
         if SCAPY_AVAILABLE and resolved and callable(get_if_hwaddr):
@@ -1825,6 +2360,154 @@ $jsonText = ConvertTo-Json -InputObject $result -Depth 4 -Compress
             except Exception:
                 pass
         return "02:42:ac:11:00:02"
+
+    @staticmethod
+    def _ber_length(length):
+        if length < 0x80:
+            return bytes((length,))
+        raw = length.to_bytes((length.bit_length() + 7) // 8, "big")
+        return bytes((0x80 | len(raw),)) + raw
+
+    @classmethod
+    def _ber_tlv_bytes(cls, tag, value):
+        return bytes((tag,)) + cls._ber_length(len(value)) + value
+
+    @staticmethod
+    def _ber_integer(value):
+        raw = int(value).to_bytes(max(1, (int(value).bit_length() + 7) // 8), "big")
+        return (b"\x00" + raw) if raw[0] & 0x80 else raw
+
+    @staticmethod
+    def _mms_dbpos(closed):
+        # MMS Dbpos é BIT STRING de 2 bits: off=01, on=10.
+        return b"\x84\x02\x06" + (b"\x80" if closed else b"\x40")
+
+    @staticmethod
+    def _mms_float32(value):
+        # MMS FLOAT: primeiro octeto indica largura (32 bits), seguido do IEEE-754.
+        return b"\x87\x05\x08" + struct.pack(">f", float(value))
+
+    @staticmethod
+    def _mms_boolean(value):
+        return b"\x83\x01" + (b"\xff" if bool(value) else b"\x00")
+
+    def _dsbay_snapshot(self):
+        with self.state_lock:
+            b = self.bay_status
+            p = self.prot_81
+            return (
+                bool(b["52L1"]["closed"]),
+                bool(b["52L2"]["closed"]),
+                bool(b["89BP"]["closed"]),
+                bool(b["89T1"]["closed"]),
+                float(self.freq_hz),
+                float(self.transf_status.get("voltage", 230.0)),
+                float(self.transf_status.get("current", 0.0)),
+                bool(p["81U_tripped"]),
+                bool(p["81O_tripped"]),
+            )
+
+    def _send_dsbay_goose_frame(self, iface_name, values, st_num, sq_num):
+        if not SCAPY_AVAILABLE:
+            raise RuntimeError("Scapy/Npcap indisponível")
+        iface = _resolve_scapy_iface(iface_name)
+        if not iface:
+            raise RuntimeError("Interface Npcap não resolvida")
+        mac = self.dsbay_goose_dst_mac
+        if len(mac.split(":")) != 6:
+            raise ValueError("MAC multicast GOOSE inválido")
+        dst_mac = mac
+        now = time.time()
+        sec = int(now)
+        fraction = int((now - sec) * (1 << 24)) & 0xFFFFFF
+        timestamp = sec.to_bytes(4, "big") + fraction.to_bytes(3, "big") + b"\x00"
+        gocb = self._ber_tlv_bytes(0x80, b"E230kV_SubstationBay_L1_TR1/LLN0$GO$gcb01")
+        tal = self._ber_tlv_bytes(0x81, int(self.dsbay_goose_tal_ms).to_bytes(2, "big"))
+        dataset = self._ber_tlv_bytes(0x82, b"E230kV_SubstationBay_L1_TR1/LLN0$dsBay")
+        goid = self._ber_tlv_bytes(0x83, b"DS_BAY_230KV")
+        t = self._ber_tlv_bytes(0x84, timestamp)
+        st = self._ber_tlv_bytes(0x85, self._ber_integer(st_num))
+        sq = self._ber_tlv_bytes(0x86, self._ber_integer(sq_num))
+        simulation = self._ber_tlv_bytes(0x87, b"\x00")
+        conf = self._ber_tlv_bytes(0x88, int(self.dsbay_goose_conf_rev).to_bytes(1, "big"))
+        nds = self._ber_tlv_bytes(0x89, b"\x00")
+        num = self._ber_tlv_bytes(0x8A, b"\x09")
+        data = b"".join((
+            self._mms_dbpos(values[0]), self._mms_dbpos(values[1]),
+            self._mms_dbpos(values[2]), self._mms_dbpos(values[3]),
+            self._mms_float32(values[4]), self._mms_float32(values[5]),
+            self._mms_float32(values[6]), self._mms_boolean(values[7]),
+            self._mms_boolean(values[8]),
+        ))
+        all_data = self._ber_tlv_bytes(0xAB, data)
+        pdu = self._ber_tlv_bytes(0x61, gocb + tal + dataset + goid + t + st + sq + simulation + conf + nds + num + all_data)
+        apdu_length = len(pdu) + 8
+        ethernet_payload = int(self.dsbay_goose_app_id).to_bytes(2, "big") + apdu_length.to_bytes(2, "big") + b"\x00\x00\x00\x00" + pdu
+        src_mac = self._get_source_mac(iface)
+        sendp(Ether(src=src_mac, dst=dst_mac, type=0x88B8) / Raw(load=ethernet_payload), iface=iface, verbose=False)
+
+    def start_dsbay_goose_publisher(self):
+        if not SCAPY_AVAILABLE:
+            self.log_alarm("[GOOSE dsBay] Scapy/Npcap indisponível.\n")
+            return False
+        iface_name = _clean_text(self._selected_iface_name or self.interface_selecionada.get())
+        if not iface_name:
+            self.log_alarm("[GOOSE dsBay] Selecione uma interface de rede.\n")
+            return False
+        with self.dsbay_goose_lock:
+            if self.dsbay_goose_running:
+                return True
+            self.dsbay_goose_running = True
+            self.dsbay_goose_last_values = None
+            self.dsbay_goose_st_num = max(1, self.dsbay_goose_st_num)
+            self.dsbay_goose_sq_num = 0
+        self.dsbay_goose_thread = threading.Thread(target=self._loop_dsbay_goose_publisher, daemon=True, name="GOOSE-dsBay")
+        self.dsbay_goose_thread.start()
+        self.log_soe("[GOOSE dsBay] Publicador iniciado; APPID=0x0001; DataSet=dsBay; 9 membros.\n")
+        return True
+
+    def stop_dsbay_goose_publisher(self):
+        with self.dsbay_goose_lock:
+            was_running = self.dsbay_goose_running
+            self.dsbay_goose_running = False
+        if was_running and hasattr(self, "soe_box"):
+            try:
+                self.log_soe("[GOOSE dsBay] Publicador parado.\n")
+            except Exception:
+                pass
+
+    def _loop_dsbay_goose_publisher(self):
+        while self.running:
+            with self.dsbay_goose_lock:
+                if not self.dsbay_goose_running:
+                    break
+            try:
+                iface = _clean_text(self._selected_iface_name or self.interface_selecionada.get())
+                values = self._dsbay_snapshot()
+                with self.dsbay_goose_lock:
+                    changed = values != self.dsbay_goose_last_values
+                    if changed:
+                        self.dsbay_goose_st_num += 1
+                        self.dsbay_goose_sq_num = 0
+                        self.dsbay_goose_last_values = values
+                    else:
+                        self.dsbay_goose_sq_num += 1
+                    st_num = self.dsbay_goose_st_num
+                    sq_num = self.dsbay_goose_sq_num
+                self._send_dsbay_goose_frame(iface, values, st_num, sq_num)
+            except Exception as exc:
+                self._report_protocol_error("GOOSE-dsBay", exc)
+            time.sleep(1.0)
+        with self.dsbay_goose_lock:
+            self.dsbay_goose_running = False
+
+    def toggle_dsbay_goose_publisher(self):
+        with self.dsbay_goose_lock:
+            active = self.dsbay_goose_running
+        if active:
+            self.stop_dsbay_goose_publisher()
+            return False
+        return self.start_dsbay_goose_publisher()
 
     def _build_and_send_goose_frame(
         self, iface_name, event_id, st_num, sq_num, val_bool, tal_ms=2000,
@@ -1938,11 +2621,7 @@ $jsonText = ConvertTo-Json -InputObject $result -Depth 4 -Compress
             st_atual = self.goose_st_num
             sq_atual = self.goose_sq_num
 
-        try:
-            self._build_and_send_goose_frame(iface_escolhida, evento, st_atual, sq_atual, val_bool)
-        except Exception as exc:
-            self._report_protocol_error("GOOSE", exc)
-
+        # Não enviar no gcb01 legado; o APPID 0x0001 é reservado ao DataSet dsBay.
         self._publish_switch_goose(force_heartbeat=False)
 
     def _loop_heartbeat_goose(self):
@@ -1954,23 +2633,10 @@ $jsonText = ConvertTo-Json -InputObject $result -Depth 4 -Compress
             if not iface_escolhida:
                 continue
 
-            with self.goose_lock:
-                self.goose_sq_num += 1
-                st_atual = self.goose_st_num
-                sq_atual = self.goose_sq_num
-                ev_atual = self.goose_event_id
-                val_atual = self.goose_val_bool
-
-            try:
-                self._build_and_send_goose_frame(iface_escolhida, ev_atual, st_atual, sq_atual, val_atual)
-            except Exception as exc:
-                self._report_protocol_error("GOOSE", exc)
-
+            # O GOOSE genérico antigo não publica mais no gcb01: esse APPID/DataSet
+            # pertence exclusivamente ao publicador dsBay iniciado pelo operador.
             self._publish_switch_goose(force_heartbeat=True)
 
-    # =========================================================================
-    # PROTOCOLO IEC 61850 SAMPLED VALUES (9-2LE / ETHERTYPE 0x88BA)
-    # =========================================================================
     def toggle_sv(self):
         if not SCAPY_AVAILABLE:
             self.log_alarm("[SV 9-2LE] Scapy/Npcap não disponível nesta sessão para envio Layer 2.\n")
@@ -2058,9 +2724,6 @@ $jsonText = ConvertTo-Json -InputObject $result -Depth 4 -Compress
             sleep_time = max(0.002, batch_interval - elapsed)
             time.sleep(sleep_time)
 
-    # =========================================================================
-    # PROTOCOLO IEC 61850 MMS (C EXE + PONTE UDP + FALLBACK PYTHON)
-    # =========================================================================
     def toggle_mms(self):
         with self.mms_lock:
             is_on = self.mms_running
@@ -2103,6 +2766,8 @@ $jsonText = ConvertTo-Json -InputObject $result -Depth 4 -Compress
                         pass
                     self._ui_call(self.update_mms_badge)
                     self._ui_call(self.refresh_nodes_tree)
+                    # Reexporta com a porta real (102 ou fallback 10102).
+                    self._ui_call(self.export_current_scl)
                 elif "Falha ao iniciar IedServer" in text:
                     with self.mms_lock:
                         self.mms_last_error = text
@@ -2250,9 +2915,6 @@ $jsonText = ConvertTo-Json -InputObject $result -Depth 4 -Compress
         value = bytes(value)
         return tag_bytes + self._encode_ber_len(len(value)) + value
 
-    # =========================================================================
-    # COMANDOS, DISCREPÂNCIA, PROTEÇÃO ANSI E TELEMETRIA
-    # =========================================================================
     def execute_command(self, bay_id, should_close):
         timestamp = datetime.now().strftime("%H:%M:%S.%f")[:-3]
         with self.state_lock:
@@ -2415,6 +3077,7 @@ $jsonText = ConvertTo-Json -InputObject $result -Depth 4 -Compress
             self.sync_check["transfer_frequency_hz"] = 60.0
             self.sync_check["line_phase_deg"] = 0.0
             self.sync_check["transfer_phase_deg"] = 0.0
+            self._recalc_electrical_state()
 
         if hasattr(self, "slider_freq"):
             self.slider_freq.set(60.0)

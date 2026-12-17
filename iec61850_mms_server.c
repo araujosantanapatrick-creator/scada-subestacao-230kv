@@ -13,6 +13,7 @@
 
 #include "iec61850_server.h"
 #include "iec61850_dynamic_model.h"
+#include "iec61850_cdc.h"
 #include "hal_thread.h"
 #include "hal_time.h"
 
@@ -47,14 +48,14 @@ typedef struct {
 
 static SubstationState g_state = {
     .pos_52l1 = 2, .pos_52l2 = 1, .sw_89bp = 0, .sw_89t1 = 0,
-    .trip_81u = false, .trip_81o = false,
+    .trip_81u = 0, .trip_81o = 0,
     .hz = 60.0f, .kv = 230.0f, .amp = 180.0f,
-    .dirty = true, .ack_seq = 0, .ack_received = false,
-    .ack_accepted = false
+    .dirty = 1, .ack_seq = 0, .ack_received = 0,
+    .ack_accepted = 0
 };
 
 static Semaphore g_state_lock = NULL;
-static volatile bool g_running = true;
+static volatile bool g_running = 1;
 static IedServer g_ied_server = NULL;
 static IedModel* g_ied_model = NULL;
 static uint32_t g_cmd_seq = 0;
@@ -64,17 +65,8 @@ static DataAttribute* g_da_xcbr1_q = NULL;
 static DataAttribute* g_da_xcbr1_t = NULL;
 static DataAttribute* g_da_xcbr1_ctlmodel = NULL;
 static DataAttribute* g_da_xcbr2_pos = NULL;
-static DataAttribute* g_da_xcbr2_q = NULL;
-static DataAttribute* g_da_xcbr2_t = NULL;
-static DataAttribute* g_da_xcbr2_ctlmodel = NULL;
 static DataAttribute* g_da_xswi1_pos = NULL;
-static DataAttribute* g_da_xswi1_q = NULL;
-static DataAttribute* g_da_xswi1_t = NULL;
-static DataAttribute* g_da_xswi1_ctlmodel = NULL;
 static DataAttribute* g_da_xswi2_pos = NULL;
-static DataAttribute* g_da_xswi2_q = NULL;
-static DataAttribute* g_da_xswi2_t = NULL;
-static DataAttribute* g_da_xswi2_ctlmodel = NULL;
 static DataAttribute* g_da_mmxu1_hz = NULL;
 static DataAttribute* g_da_mmxu1_v = NULL;
 static DataAttribute* g_da_mmxu1_a = NULL;
@@ -87,7 +79,7 @@ static struct sockaddr_in g_py_addr;
 static bool send_operate_to_python(const char* bay, bool close_cmd, uint32_t seq)
 {
     if (g_udp_sock == INVALID_SOCKET)
-        return false;
+        return 0;
 
     char buf[256];
     int len = snprintf(buf, sizeof(buf),
@@ -96,7 +88,7 @@ static bool send_operate_to_python(const char* bay, bool close_cmd, uint32_t seq
         close_cmd ? 2 : 1, (unsigned int)seq);
 
     if (len <= 0 || len >= (int)sizeof(buf))
-        return false;
+        return 0;
 
     int sent = sendto(g_udp_sock, buf, len, 0,
         (struct sockaddr*)&g_py_addr, sizeof(g_py_addr));
@@ -113,30 +105,20 @@ static bool wait_python_operate_confirm(uint32_t seq, bool close_cmd,
         Semaphore_wait(g_state_lock);
         bool got_ack = (g_state.ack_received && g_state.ack_seq == seq);
         bool accepted = g_state.ack_accepted;
-        int current_pos;
-        if (bay && strcmp(bay, "52L2") == 0)
-            current_pos = g_state.pos_52l2;
-        else if (bay && strcmp(bay, "89BP") == 0)
-            current_pos = g_state.sw_89bp;
-        else if (bay && strcmp(bay, "89T1") == 0)
-            current_pos = g_state.sw_89t1;
-        else
-            current_pos = g_state.pos_52l1;
-        int expected_pos = (bay &&
-            (strcmp(bay, "89BP") == 0 || strcmp(bay, "89T1") == 0))
-            ? (close_cmd ? 1 : 0) : target_pos;
+        int current_pos = (bay && strcmp(bay, "52L2") == 0)
+            ? g_state.pos_52l2 : g_state.pos_52l1;
         Semaphore_post(g_state_lock);
 
         if (got_ack) {
             if (!accepted)
-                return false;
-            if (current_pos == expected_pos)
-                return true;
+                return 0;
+            if (current_pos == target_pos)
+                return 1;
         }
         Thread_sleep(20);
         elapsed += 20;
     }
-    return false;
+    return 0;
 }
 
 static ControlHandlerResult control_handler_xcbr1(ControlAction action,
@@ -162,9 +144,9 @@ static ControlHandlerResult control_handler_xcbr1(ControlAction action,
 
     bool close_cmd;
     if (raw == 1)
-        close_cmd = false;
+        close_cmd = 0;
     else if (raw == 2)
-        close_cmd = true;
+        close_cmd = 1;
     else
         return CONTROL_RESULT_FAILED;
 
@@ -172,8 +154,8 @@ static ControlHandlerResult control_handler_xcbr1(ControlAction action,
 
     Semaphore_wait(g_state_lock);
     g_state.ack_seq = seq;
-    g_state.ack_received = false;
-    g_state.ack_accepted = false;
+    g_state.ack_received = 0;
+    g_state.ack_accepted = 0;
     Semaphore_post(g_state_lock);
 
     if (!send_operate_to_python(bay, close_cmd, seq))
@@ -193,7 +175,7 @@ static CheckHandlerResult check_handler_xcbr1(ControlAction action,
     (void)test;
 
     if (interlockCheck) {
-        bool close_requested = false;
+        bool close_requested = 0;
 
         if (ctlVal && MmsValue_getType(ctlVal) == MMS_INTEGER)
             close_requested = (MmsValue_toInt32(ctlVal) == 2);
@@ -220,22 +202,22 @@ static bool parse_json_int(const char* json, const char* key, int* out_val)
     snprintf(pattern, sizeof(pattern), "\"%s\":", key);
     const char* p = strstr(json, pattern);
     if (!p)
-        return false;
+        return 0;
 
     p += strlen(pattern);
     while (*p == ' ' || *p == '\t')
         p++;
     if (*p == '\0')
-        return false;
+        return 0;
 
     char* endptr = NULL;
     errno = 0;
     long v = strtol(p, &endptr, 10);
     if (endptr == p || errno == ERANGE || v < INT_MIN || v > INT_MAX)
-        return false;
+        return 0;
 
     *out_val = (int)v;
-    return true;
+    return 1;
 }
 
 static bool parse_json_uint(const char* json, const char* key,
@@ -245,25 +227,25 @@ static bool parse_json_uint(const char* json, const char* key,
     snprintf(pattern, sizeof(pattern), "\"%s\":", key);
     const char* p = strstr(json, pattern);
     if (!p)
-        return false;
+        return 0;
 
     p += strlen(pattern);
     while (*p == ' ' || *p == '\t')
         p++;
     if (*p == '\0')
-        return false;
+        return 0;
 
     if (*p == '-')
-        return false;
+        return 0;
 
     char* endptr = NULL;
     errno = 0;
     unsigned long v = strtoul(p, &endptr, 10);
     if (endptr == p || errno == ERANGE || v > UINT32_MAX)
-        return false;
+        return 0;
 
     *out_val = (uint32_t)v;
-    return true;
+    return 1;
 }
 
 static bool parse_json_float(const char* json, const char* key,
@@ -273,22 +255,22 @@ static bool parse_json_float(const char* json, const char* key,
     snprintf(pattern, sizeof(pattern), "\"%s\":", key);
     const char* p = strstr(json, pattern);
     if (!p)
-        return false;
+        return 0;
 
     p += strlen(pattern);
     while (*p == ' ' || *p == '\t')
         p++;
     if (*p == '\0')
-        return false;
+        return 0;
 
     char* endptr = NULL;
     errno = 0;
     float parsed = strtof(p, &endptr);
     if (endptr == p || errno == ERANGE)
-        return false;
+        return 0;
 
     *out_val = parsed;
-    return true;
+    return 1;
 }
 
 static void apply_json_update(const char* line)
@@ -306,58 +288,56 @@ static void apply_json_update(const char* line)
         printf("[UDP-ACK] %s\n", line);
         fflush(stdout);
 
-        bool accepted = true;
-        if (strstr(line, "\"ack\":false") != NULL ||
-            strstr(line, "\"ok\":false") != NULL ||
+        bool accepted = 1;
+        if (strstr(line, "\"ack\":0") != NULL ||
+            strstr(line, "\"ok\":0") != NULL ||
             strstr(line, "\"status\":\"rejected\"") != NULL)
-            accepted = false;
+            accepted = 0;
 
         if (parse_json_uint(line, "seq", &seq))
             g_state.ack_seq = seq;
         else
             g_state.ack_seq = g_cmd_seq;
 
-        g_state.ack_received = true;
+        g_state.ack_received = 1;
         g_state.ack_accepted = accepted;
     }
 
     if (parse_json_int(line, "52L1", &iv)) {
         g_state.pos_52l1 = (iv == 2) ? 2 : ((iv == 0) ? 0 : 1);
-        g_state.dirty = true;
+        g_state.dirty = 1;
     }
     if (parse_json_int(line, "52L2", &iv)) {
         g_state.pos_52l2 = (iv == 2) ? 2 : ((iv == 0) ? 0 : 1);
-        g_state.dirty = true;
-        printf("[UDP-52L2] iv=%d -> pos_52l2=%d\n", iv, g_state.pos_52l2);
-        fflush(stdout);
+        g_state.dirty = 1;
     }
     if (parse_json_int(line, "89BP", &iv)) {
         g_state.sw_89bp = (iv != 0) ? 1 : 0;
-        g_state.dirty = true;
+        g_state.dirty = 1;
     }
     if (parse_json_int(line, "89T1", &iv)) {
         g_state.sw_89t1 = (iv != 0) ? 1 : 0;
-        g_state.dirty = true;
+        g_state.dirty = 1;
     }
     if (parse_json_int(line, "81U", &iv)) {
         g_state.trip_81u = (iv != 0);
-        g_state.dirty = true;
+        g_state.dirty = 1;
     }
     if (parse_json_int(line, "81O", &iv)) {
         g_state.trip_81o = (iv != 0);
-        g_state.dirty = true;
+        g_state.dirty = 1;
     }
     if (parse_json_float(line, "hz", &fv)) {
         g_state.hz = fv;
-        g_state.dirty = true;
+        g_state.dirty = 1;
     }
     if (parse_json_float(line, "kv", &fv)) {
         g_state.kv = fv;
-        g_state.dirty = true;
+        g_state.dirty = 1;
     }
     if (parse_json_float(line, "amp", &fv)) {
         g_state.amp = fv;
-        g_state.dirty = true;
+        g_state.dirty = 1;
     }
 
     Semaphore_post(g_state_lock);
@@ -433,11 +413,14 @@ static void create_dpc_control_structure(DataObject* pos_do)
 static DataAttribute* create_analog_mag_f(LogicalNode* ln,
     const char* do_name)
 {
-    DataObject* analog_do = DataObject_create(do_name, (ModelNode*)ln, 0);
-    DataObject* mag_do = DataObject_create("mag", (ModelNode*)analog_do, 0);
-    return DataAttribute_create("f", (ModelNode*)mag_do,
-        IEC61850_FLOAT32, IEC61850_FC_MX,
-        TRG_OPT_DATA_CHANGED, 0, 0);
+    /* MV padrao IEC 61850-7-3: mag.f (FLOAT32), q e t.
+     * Evita publicar um DO sem CDC, que o cliente MMS interpreta como
+     * estrutura desconhecida. */
+    DataObject* mv = CDC_MV_create(do_name, (ModelNode*)ln, 0, 0);
+    if (!mv)
+        return NULL;
+
+    return (DataAttribute*)ModelNode_getChild((ModelNode*)mv, "mag.f");
 }
 
 static bool add_dataset_entry(DataSet* ds, const char* variable)
@@ -445,15 +428,24 @@ static bool add_dataset_entry(DataSet* ds, const char* variable)
     if (!DataSetEntry_create(ds, variable, -1, NULL)) {
         fprintf(stderr, "[MMS][ERRO] Falha ao adicionar membro: %s\n",
             variable);
-        return false;
+        return 0;
     }
-    return true;
+    return 1;
 }
 
 static IedModel* build_substation_model(void)
 {
     IedModel* model = IedModel_create("E230kV_Substation");
+    if (!model)
+        return NULL;
+
+    /* Define explicitamente o nome IEC do IED antes de criar o servidor. */
+    IedModel_setIedNameForDynamicModel(model, "E230kV_Substation");
     LogicalDevice* ld = LogicalDevice_create("Bay_L1_TR1", model);
+    if (!ld) {
+        IedModel_destroy(model);
+        return NULL;
+    }
     LogicalNode* lln0 = LogicalNode_create("LLN0", ld);
 
     LogicalNode* xcbr1 = LogicalNode_create("XCBR1", ld);
@@ -475,13 +467,6 @@ static IedModel* build_substation_model(void)
     g_da_xcbr2_pos = DataAttribute_create("stVal",
         (ModelNode*)xcbr2_pos, IEC61850_CODEDENUM, IEC61850_FC_ST,
         TRG_OPT_DATA_CHANGED, 0, 0);
-    g_da_xcbr2_q = DataAttribute_create("q", (ModelNode*)xcbr2_pos,
-        IEC61850_QUALITY, IEC61850_FC_ST, 0, 0, 0);
-    g_da_xcbr2_t = DataAttribute_create("t", (ModelNode*)xcbr2_pos,
-        IEC61850_TIMESTAMP, IEC61850_FC_ST, 0, 0, 0);
-    g_da_xcbr2_ctlmodel = DataAttribute_create("ctlModel",
-        (ModelNode*)xcbr2_pos, IEC61850_ENUMERATED, IEC61850_FC_CF,
-        0, 0, 0);
     create_dpc_control_structure(xcbr2_pos);
 
     LogicalNode* xswi1 = LogicalNode_create("XSWI1_BP", ld);
@@ -489,26 +474,12 @@ static IedModel* build_substation_model(void)
     g_da_xswi1_pos = DataAttribute_create("stVal",
         (ModelNode*)xswi1_pos, IEC61850_CODEDENUM, IEC61850_FC_ST,
         TRG_OPT_DATA_CHANGED, 0, 0);
-    g_da_xswi1_q = DataAttribute_create("q", (ModelNode*)xswi1_pos,
-        IEC61850_QUALITY, IEC61850_FC_ST, 0, 0, 0);
-    g_da_xswi1_t = DataAttribute_create("t", (ModelNode*)xswi1_pos,
-        IEC61850_TIMESTAMP, IEC61850_FC_ST, 0, 0, 0);
-    g_da_xswi1_ctlmodel = DataAttribute_create("ctlModel", (ModelNode*)xswi1_pos,
-        IEC61850_ENUMERATED, IEC61850_FC_CF, 0, 0, 0);
-    create_dpc_control_structure(xswi1_pos);
 
     LogicalNode* xswi2 = LogicalNode_create("XSWI2_T1", ld);
     DataObject* xswi2_pos = DataObject_create("Pos", (ModelNode*)xswi2, 0);
     g_da_xswi2_pos = DataAttribute_create("stVal",
         (ModelNode*)xswi2_pos, IEC61850_CODEDENUM, IEC61850_FC_ST,
         TRG_OPT_DATA_CHANGED, 0, 0);
-    g_da_xswi2_q = DataAttribute_create("q", (ModelNode*)xswi2_pos,
-        IEC61850_QUALITY, IEC61850_FC_ST, 0, 0, 0);
-    g_da_xswi2_t = DataAttribute_create("t", (ModelNode*)xswi2_pos,
-        IEC61850_TIMESTAMP, IEC61850_FC_ST, 0, 0, 0);
-    g_da_xswi2_ctlmodel = DataAttribute_create("ctlModel", (ModelNode*)xswi2_pos,
-        IEC61850_ENUMERATED, IEC61850_FC_CF, 0, 0, 0);
-    create_dpc_control_structure(xswi2_pos);
 
     LogicalNode* mmxu1 = LogicalNode_create("MMXU1", ld);
     g_da_mmxu1_hz = create_analog_mag_f(mmxu1, "Hz");
@@ -533,7 +504,7 @@ static IedModel* build_substation_model(void)
         return model;
     }
 
-    bool dataset_ok = true;
+    bool dataset_ok = 1;
     dataset_ok &= add_dataset_entry(ds_bay, "XCBR1$ST$Pos$stVal");
     dataset_ok &= add_dataset_entry(ds_bay, "XCBR2$ST$Pos$stVal");
     dataset_ok &= add_dataset_entry(ds_bay, "XSWI1_BP$ST$Pos$stVal");
@@ -564,11 +535,11 @@ static IedModel* build_substation_model(void)
         RPT_OPT_ENTRY_ID;
 
     ReportControlBlock* urcb = ReportControlBlock_create(
-        "urcb01", lln0, "urcb01", false, "dsBay", 1,
+        "urcb01", lln0, "urcb01", 0, "dsBay", 1,
         report_triggers, urcb_options, 50, 60000);
 
     ReportControlBlock* brcb = ReportControlBlock_create(
-        "brcb01", lln0, "brcb01", true, "dsBay", 1,
+        "brcb01", lln0, "brcb01", 1, "dsBay", 1,
         report_triggers, brcb_options, 50, 60000);
 
     if (!urcb || !brcb) {
@@ -576,13 +547,18 @@ static IedModel* build_substation_model(void)
         return model;
     }
 
+    /*
+     * Reporting dedicado ao disjuntor 52L2.
+     * A configuracao existente dsBay/urcb01/brcb01 permanece inalterada.
+     */
     DataSet* ds_52l2 = DataSet_create("ds52L2", lln0);
     if (!ds_52l2) {
         fprintf(stderr, "[MMS][ERRO] Nao foi possivel criar ds52L2.\n");
         return model;
     }
 
-    bool dataset_52l2_ok = true;
+    /* Mesmo conjunto de membros do dsBay, mantendo DataSet independente. */
+    bool dataset_52l2_ok = 1;
     dataset_52l2_ok &= add_dataset_entry(ds_52l2, "XCBR1$ST$Pos$stVal");
     dataset_52l2_ok &= add_dataset_entry(ds_52l2, "XCBR2$ST$Pos$stVal");
     dataset_52l2_ok &= add_dataset_entry(ds_52l2, "XSWI1_BP$ST$Pos$stVal");
@@ -599,11 +575,11 @@ static IedModel* build_substation_model(void)
     }
 
     ReportControlBlock* urcb_52l2 = ReportControlBlock_create(
-        "urcb02", lln0, "urcb02", false, "ds52L2", 1,
+        "urcb02", lln0, "urcb02", 0, "ds52L2", 1,
         report_triggers, urcb_options, 50, 60000);
 
     ReportControlBlock* brcb_52l2 = ReportControlBlock_create(
-        "brcb02", lln0, "brcb02", true, "ds52L2", 1,
+        "brcb02", lln0, "brcb02", 1, "ds52L2", 1,
         report_triggers, brcb_options, 50, 60000);
 
     if (!urcb_52l2 || !brcb_52l2) {
@@ -611,50 +587,81 @@ static IedModel* build_substation_model(void)
         return model;
     }
 
+    /* DataSets dedicados usados nas publicacoes GOOSE das seccionadoras.
+     * Os RCBs existentes permanecem inalterados. */
     DataSet* ds_89bp = DataSet_create("ds89BP", lln0);
     DataSet* ds_89t1 = DataSet_create("ds89T1", lln0);
-
     if (!ds_89bp || !ds_89t1 ||
         !add_dataset_entry(ds_89bp, "XSWI1_BP$ST$Pos$stVal") ||
-        !add_dataset_entry(ds_89bp, "XSWI1_BP$ST$Pos$q") ||
-        !add_dataset_entry(ds_89bp, "XSWI1_BP$ST$Pos$t") ||
-        !add_dataset_entry(ds_89t1, "XSWI2_T1$ST$Pos$stVal") ||
-        !add_dataset_entry(ds_89t1, "XSWI2_T1$ST$Pos$q") ||
-        !add_dataset_entry(ds_89t1, "XSWI2_T1$ST$Pos$t")) {
-        fprintf(stderr, "[MMS][ERRO] Falha ao criar DataSets ds89BP/ds89T1.\n");
+        !add_dataset_entry(ds_89t1, "XSWI2_T1$ST$Pos$stVal")) {
+        fprintf(stderr, "[GOOSE] Falha ao criar DataSets ds89BP/ds89T1.\n");
         return model;
     }
 
+    /* DataSet GOOSE dedicado para o teste IEDScout -> SCADA.
+     * A ordem dos cinco membros corresponde ao mapping do goose_subscriber_bridge.py:
+     * 0 trip_externo, 1 estado_52a, 2 estado_52b, 3 estado_89, 4 alarme_externo.
+     * Os membros reutilizam atributos existentes: nenhum nome MMS/Report e nenhum RCB e alterado.
+     */
+    DataSet* ds_goose = DataSet_create("dsGOOSE", lln0);
+    if (!ds_goose ||
+        !add_dataset_entry(ds_goose, "PTUF1$ST$Op$general") ||
+        !add_dataset_entry(ds_goose, "XCBR1$ST$Pos$stVal") ||
+        !add_dataset_entry(ds_goose, "XCBR2$ST$Pos$stVal") ||
+        !add_dataset_entry(ds_goose, "XSWI1_BP$ST$Pos$stVal") ||
+        !add_dataset_entry(ds_goose, "PTOF1$ST$Op$general")) {
+        fprintf(stderr, "[GOOSE][ERRO] Falha ao criar DataSet dsGOOSE.\n");
+        return model;
+    }
+
+    /* GSEControlBlock e endereco multicast usados pelo IEDScout Simulator.
+     * APPID Ethernet = 0x0001; MAC destino = 01:0C:CD:01:00:01; VLAN desabilitada.
+     * appID do GSEControl e identificador SCL, distinto do APPID Ethernet.
+     */
+    uint8_t goose_dst_mac[6] = { 0x01, 0x0C, 0xCD, 0x01, 0x00, 0x01 };
+    PhyComAddress* goose_address = PhyComAddress_create(
+        4, 0, 0x0001, goose_dst_mac);
+    GSEControlBlock* goose_cb = GSEControlBlock_create(
+        "gcb01", lln0, "GOOSE_01", "dsGOOSE", 1, 0, 4, 1000);
+
+    if (!goose_address || !goose_cb) {
+        fprintf(stderr, "[GOOSE][ERRO] Falha ao criar gcb01/endereco multicast.\n");
+        return model;
+    }
+
+    GSEControlBlock_addPhyComAddress(goose_cb, goose_address);
+    printf("[GOOSE] gcb01 criado: dsGOOSE (5 membros), APPID 0x0001, MAC 01:0C:CD:01:00:01.\n");
+
+    /* RCBs adicionais: mantem os nomes e DataSets dedicados das seccionadoras. */
     ReportControlBlock* urcb_89bp = ReportControlBlock_create(
-        "urcb03", lln0, "urcb03", false, "ds89BP", 1,
+        "urcb03", lln0, "urcb03", 0, "ds89BP", 1,
         report_triggers, urcb_options, 50, 60000);
-
     ReportControlBlock* brcb_89bp = ReportControlBlock_create(
-        "brcb03", lln0, "brcb03", true, "ds89BP", 1,
+        "brcb03", lln0, "brcb03", 1, "ds89BP", 1,
         report_triggers, brcb_options, 50, 60000);
-
     ReportControlBlock* urcb_89t1 = ReportControlBlock_create(
-        "urcb04", lln0, "urcb04", false, "ds89T1", 1,
+        "urcb04", lln0, "urcb04", 0, "ds89T1", 1,
         report_triggers, urcb_options, 50, 60000);
-
     ReportControlBlock* brcb_89t1 = ReportControlBlock_create(
-        "brcb04", lln0, "brcb04", true, "ds89T1", 1,
+        "brcb04", lln0, "brcb04", 1, "ds89T1", 1,
         report_triggers, brcb_options, 50, 60000);
 
     if (!urcb_89bp || !brcb_89bp || !urcb_89t1 || !brcb_89t1) {
-        fprintf(stderr, "[MMS][ERRO] Falha ao criar URCB/BRCB das seccionadoras.\n");
+        fprintf(stderr, "[MMS][ERRO] Falha ao criar RCBs ds89BP/ds89T1.\n");
         return model;
     }
 
     printf("[MMS] DataSet dsBay: %d membros.\n", DataSet_getSize(ds_bay));
-    printf("[MMS] URCB urcb01 e BRCB brcb01 criados para 52L1.\n");
-    printf("[MMS] DataSet ds52L2: %d membros (conjunto original restaurado).\n", DataSet_getSize(ds_52l2));
-    printf("[MMS] URCB urcb02 e BRCB brcb02 criados para 52L2.\n");
-    printf("[MMS] DataSet ds89BP: %d membro; URCB urcb03 e BRCB brcb03 criados para 89BP.\n", DataSet_getSize(ds_89bp));
-    printf("[MMS] DataSet ds89T1: %d membro; URCB urcb04 e BRCB brcb04 criados para 89T1.\n", DataSet_getSize(ds_89t1));
+    printf("[MMS] URCB/BRCB urcb01/brcb01 criados para dsBay.\n");
+    printf("[MMS] DataSet ds52L2: %d membros (mesmos membros de dsBay).\n", DataSet_getSize(ds_52l2));
+    printf("[MMS] URCB/BRCB urcb02/brcb02 criados para ds52L2.\n");
+    printf("[MMS] URCB/BRCB urcb03/brcb03 e urcb04/brcb04 criados para ds89BP/ds89T1.\n");
+    printf("[GOOSE] DataSet ds89BP e ds89T1 criados para publicacao das seccionadoras.\n");
+    printf("[GOOSE] GSEControl gcb01 associado a dsGOOSE e endereco multicast configurado.\n");
     return model;
 }
 
+/* Cria o servidor com buffers explícitos para URCB e BRCB. */
 static IedServer create_configured_ied_server(IedModel* model)
 {
     IedServerConfig config = IedServerConfig_create();
@@ -692,7 +699,7 @@ static void sync_model_values(IedServer server)
     float amp = g_state.amp;
     bool u81 = g_state.trip_81u;
     bool o81 = g_state.trip_81o;
-    g_state.dirty = false;
+    g_state.dirty = 0;
     Semaphore_post(g_state_lock);
 
     uint64_t now_ms = Hal_getTimeInMs();
@@ -720,10 +727,6 @@ static void sync_model_values(IedServer server)
             db_pos_52l2 = DBPOS_INTERMEDIATE_STATE;
         IedServer_updateDbposValue(server, g_da_xcbr2_pos, db_pos_52l2);
     }
-    if (g_da_xcbr2_q)
-        IedServer_updateQuality(server, g_da_xcbr2_q, q);
-    if (g_da_xcbr2_t)
-        IedServer_updateTimestampAttributeValue(server, g_da_xcbr2_t, &ts);
     if (g_da_xcbr1_q)
         IedServer_updateQuality(server, g_da_xcbr1_q, q);
     if (g_da_xcbr1_t)
@@ -731,17 +734,9 @@ static void sync_model_values(IedServer server)
     if (g_da_xswi1_pos)
         IedServer_updateDbposValue(server, g_da_xswi1_pos,
             bp_closed ? DBPOS_ON : DBPOS_OFF);
-    if (g_da_xswi1_q)
-        IedServer_updateQuality(server, g_da_xswi1_q, q);
-    if (g_da_xswi1_t)
-        IedServer_updateTimestampAttributeValue(server, g_da_xswi1_t, &ts);
     if (g_da_xswi2_pos)
         IedServer_updateDbposValue(server, g_da_xswi2_pos,
             t1_closed ? DBPOS_ON : DBPOS_OFF);
-    if (g_da_xswi2_q)
-        IedServer_updateQuality(server, g_da_xswi2_q, q);
-    if (g_da_xswi2_t)
-        IedServer_updateTimestampAttributeValue(server, g_da_xswi2_t, &ts);
     if (g_da_mmxu1_hz)
         IedServer_updateFloatAttributeValue(server, g_da_mmxu1_hz, hz);
     if (g_da_mmxu1_v)
@@ -760,7 +755,7 @@ static bool configure_and_start_server(IedServer server,
     const char* ip, int port)
 {
     if (!server)
-        return false;
+        return 0;
 
     DataObject* xcbr1_pos = (DataObject*)
         IedModel_getModelNodeByObjectReference(g_ied_model,
@@ -769,7 +764,7 @@ static bool configure_and_start_server(IedServer server,
     if (!xcbr1_pos) {
         fprintf(stderr,
             "[ERRO] Objeto XCBR1.Pos nao encontrado no modelo IEC 61850.\n");
-        return false;
+        return 0;
     }
 
     DataObject* xcbr2_pos = (DataObject*)
@@ -779,7 +774,7 @@ static bool configure_and_start_server(IedServer server,
     if (!xcbr2_pos) {
         fprintf(stderr,
             "[ERRO] Objeto XCBR2.Pos nao encontrado no modelo IEC 61850.\n");
-        return false;
+        return 0;
     }
 
     IedServer_updateCtlModel(server, xcbr1_pos, CONTROL_MODEL_DIRECT_NORMAL);
@@ -788,52 +783,27 @@ static bool configure_and_start_server(IedServer server,
     IedServer_setControlHandler(server, xcbr1_pos,
         control_handler_xcbr1, (void*)"52L1");
 
-    if (!g_da_xcbr2_ctlmodel) {
-        fprintf(stderr,
-            "[ERRO] Atributo XCBR2.Pos.ctlModel nao foi criado no modelo IEC 61850.\n");
-        return false;
-    }
-
     IedServer_updateCtlModel(server, xcbr2_pos, CONTROL_MODEL_DIRECT_NORMAL);
     IedServer_setPerformCheckHandler(server, xcbr2_pos,
         check_handler_xcbr1, (void*)"52L2");
     IedServer_setControlHandler(server, xcbr2_pos,
         control_handler_xcbr1, (void*)"52L2");
 
-    DataObject* xswi1_pos = (DataObject*)
-        IedModel_getModelNodeByObjectReference(g_ied_model,
-            "E230kV_SubstationBay_L1_TR1/XSWI1_BP.Pos");
-    DataObject* xswi2_pos = (DataObject*)
-        IedModel_getModelNodeByObjectReference(g_ied_model,
-            "E230kV_SubstationBay_L1_TR1/XSWI2_T1.Pos");
-
-    if (!xswi1_pos || !xswi2_pos ||
-        !g_da_xswi1_ctlmodel || !g_da_xswi2_ctlmodel) {
-        fprintf(stderr, "[ERRO] Objetos/ctlModel das seccionadoras nao encontrados.\n");
-        return false;
-    }
-
-    IedServer_updateCtlModel(server, xswi1_pos, CONTROL_MODEL_DIRECT_NORMAL);
-    IedServer_setPerformCheckHandler(server, xswi1_pos,
-        check_handler_xcbr1, (void*)"89BP");
-    IedServer_setControlHandler(server, xswi1_pos,
-        control_handler_xcbr1, (void*)"89BP");
-
-    IedServer_updateCtlModel(server, xswi2_pos, CONTROL_MODEL_DIRECT_NORMAL);
-    IedServer_setPerformCheckHandler(server, xswi2_pos,
-        check_handler_xcbr1, (void*)"89T1");
-    IedServer_setControlHandler(server, xswi2_pos,
-        control_handler_xcbr1, (void*)"89T1");
-
     if (ip && ip[0] != '\0' && strcmp(ip, "0.0.0.0") != 0)
         IedServer_setLocalIpAddress(server, ip);
 
     Semaphore_wait(g_state_lock);
-    g_state.dirty = true;
+    g_state.dirty = 1;
     Semaphore_post(g_state_lock);
     sync_model_values(server);
 
     IedServer_start(server, port);
+    /* Habilita explicitamente o GCB01 no startup; sem esta chamada,
+     * os GCBs permanecem inativos ate um cliente MMS escrever GoEna=true.
+     * Nao altera datasets, RCBs, controles remotos ou modelo MMS. */
+    IedServer_enableGoosePublishing(server);
+    printf("[GOOSE] Publicacao GOOSE habilitada no servidor.\n");
+    fflush(stdout);
     return IedServer_isRunning(server);
 }
 
@@ -961,7 +931,7 @@ int main(int argc, char** argv)
 
     Thread udp_th = NULL;
     if (g_udp_sock != INVALID_SOCKET) {
-        udp_th = Thread_create(udp_bridge_thread, NULL, false);
+        udp_th = Thread_create(udp_bridge_thread, NULL, 0);
         if (udp_th)
             Thread_start(udp_th);
     }
@@ -971,7 +941,7 @@ int main(int argc, char** argv)
         Thread_sleep(100);
     }
 
-    g_running = false;
+    g_running = 0;
     if (udp_th) {
         Thread_sleep(300);
         Thread_destroy(udp_th);
