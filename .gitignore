@@ -9,3 +9,6 @@ build_pyinstaller/
 dist/
 
 *.iso
+# Artefatos de compilacao .NET
+**/bin/
+**/obj/

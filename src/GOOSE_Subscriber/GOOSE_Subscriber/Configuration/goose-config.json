@@ -1,0 +1,38 @@
+﻿
+{
+  "Subscriptions": [
+    {
+      "Name": "dsBay",
+      "AppId": 1,
+      "DestinationMac": "01-0C-CD-01-00-00",
+      "GoCbRef": "E230kV_SubstationBay_L1_TR1/LLN0$GO$gcb01",
+      "DataSet": "E230kV_SubstationBay_L1_TR1/LLN0$dsBay",
+      "GoId": "DS_BAY_230KV",
+      "ConfRev": 1,
+      "ExpectedEntries": 9,
+      "Enabled": true
+    },
+    {
+      "Name": "gcb89BP",
+      "AppId": 2,
+      "DestinationMac": "01-0C-CD-01-00-02",
+      "GoCbRef": "E230kV_Substation/LLN0$GO$gcb89BP",
+      "DataSet": "E230kV_Substation/LLN0$ds89BP",
+      "GoId": null,
+      "ConfRev": 1,
+      "ExpectedEntries": 1,
+      "Enabled": true
+    },
+    {
+      "Name": "gcb89T1",
+      "AppId": 3,
+      "DestinationMac": "01-0C-CD-01-00-03",
+      "GoCbRef": "E230kV_Substation/LLN0$GO$gcb89T1",
+      "DataSet": "E230kV_Substation/LLN0$ds89T1",
+      "GoId": null,
+      "ConfRev": 1,
+      "ExpectedEntries": 1,
+      "Enabled": true
+    }
+  ]
+}
